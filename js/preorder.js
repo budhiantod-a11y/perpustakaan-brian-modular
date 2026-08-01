@@ -255,7 +255,7 @@ export function saveQuickPayPo(id) {
   if (nowPay <= 0) return showToast('Jumlah harus lebih dari 0', 'error');
   const payDate = document.getElementById('qpay-date')?.value || today();
   const newPaid = Math.min((po.paidAmount || 0) + nowPay, total);
-  const newLog  = [...(po.paymentLog || []), { amount: nowPay, date: payDate }];
+  const newLog  = [...(po.paymentLog || []), { amount: nowPay, date: payDate, createdAt: Date.now() }];
   S.preorders[idx] = { ...po, paidAmount: newPaid, lastPayDate: payDate, paymentLog: newLog };
   S.save(); closeModal();
   showToast(getPoStatus(S.preorders[idx]) === 'paid' ? 'PO lunas! ✓' : 'Pembayaran dicatat ✓');

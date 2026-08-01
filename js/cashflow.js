@@ -43,6 +43,20 @@ export const CATEGORY_LABELS = {
   retur_penjualan:    'Retur Penjualan',
 };
 
+// ─── Timestamp helper untuk urutan intra-day ──────────────────────────────────
+//
+// uid() = `{base36-timestamp}-{counter}-{random}` → segmen pertama = ms timestamp.
+// Auto-* ids gak punya timestamp di prefix, jadi ambil dari createdAt (kalau ada)
+// atau source object (retur pake r.id yang uid-based).
+// Fallback 0 untuk data lama → tersort di posisi paling awal hari (deterministic).
+
+function extractTsFromUidId(id) {
+  if (!id || typeof id !== 'string' || id.startsWith('auto-')) return 0;
+  const first = id.split('-')[0];
+  const ts = parseInt(first, 36);
+  return Number.isFinite(ts) && ts > 1_000_000_000_000 ? ts : 0;
+}
+
 // ─── Merge logic: gabungkan auto + manual entries ─────────────────────────────
 
 export function buildLedger(dateFrom, dateTo) {
@@ -70,6 +84,7 @@ export function buildLedger(dateFrom, dateTo) {
       isAdvance: false,
       delivered: true,
       source:    'auto',
+      _sortTs:   0, // aggregate per hari — posisi awal hari
     });
   }
 
@@ -88,6 +103,7 @@ export function buildLedger(dateFrom, dateTo) {
         delivered: true,
         source:    'auto',
         sourceRef: String(po.id),
+        _sortTs:   Number(pay.createdAt) || 0,
       });
     }
   }
@@ -107,6 +123,7 @@ export function buildLedger(dateFrom, dateTo) {
         delivered: true,
         source:    'auto',
         sourceRef: String(s.id),
+        _sortTs:   extractTsFromUidId(r.id),
       });
     }
   }
@@ -114,11 +131,13 @@ export function buildLedger(dateFrom, dateTo) {
   // 3. Manual entries dari S.cashflows
   for (const cf of S.cashflows) {
     if (!cf.date || cf.date < dateFrom || cf.date > dateTo) continue;
-    entries.push({ ...cf, source: 'manual' });
+    entries.push({ ...cf, source: 'manual', _sortTs: Number(cf.createdAt) || extractTsFromUidId(cf.id) });
   }
 
-  // Sort: terbaru dulu
-  entries.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
+  // Sort DESC: terbaru dulu (tanggal, lalu timestamp intra-day)
+  entries.sort((a, b) =>
+    b.date.localeCompare(a.date) || (b._sortTs - a._sortTs) || String(b.id).localeCompare(String(a.id))
+  );
   return entries;
 }
 
@@ -175,7 +194,7 @@ export function calcExpenseBreakdown(ledger) { return calcBreakdown(ledger, 'exp
 
 export function attachRunningBalance(ledger, openingBalance = 0) {
   const sortedAsc = [...ledger].sort((a, b) =>
-    a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id))
+    a.date.localeCompare(b.date) || ((a._sortTs||0) - (b._sortTs||0)) || String(a.id).localeCompare(String(b.id))
   );
   let bal = openingBalance;
   for (const e of sortedAsc) {

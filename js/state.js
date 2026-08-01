@@ -79,7 +79,7 @@ function sanitizePreorder(po) {
     paidAmount:  Number(po.paidAmount) || 0,
     bookArrived: po.bookArrived === true || po.bookArrived === 'TRUE' || po.bookArrived === 'true',
     lastPayDate: fixDate(po.lastPayDate),
-    paymentLog:  (po.paymentLog || []).map(p => ({ amount: Number(p.amount)||0, date: String(p.date||'') })),
+    paymentLog:  (po.paymentLog || []).map(p => ({ amount: Number(p.amount)||0, date: String(p.date||''), createdAt: Number(p.createdAt) || 0 })),
     items: (po.items || []).map(i => ({
       id:          String(i.id || ''),
       title:       String(i.title || ''),
