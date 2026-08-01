@@ -168,6 +168,24 @@ function calcBreakdown(ledger, type) {
 export function calcIncomeBreakdown(ledger)  { return calcBreakdown(ledger, 'income');  }
 export function calcExpenseBreakdown(ledger) { return calcBreakdown(ledger, 'expense'); }
 
+// ─── Running balance ──────────────────────────────────────────────────────────
+//
+// Saldo dimulai dari 0 di awal periode (opsi MVP).
+// DP pending TETAP dihitung — uangnya beneran diterima, jadi mempengaruhi saldo cash.
+
+export function attachRunningBalance(ledger, openingBalance = 0) {
+  const sortedAsc = [...ledger].sort((a, b) =>
+    a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id))
+  );
+  let bal = openingBalance;
+  for (const e of sortedAsc) {
+    if (e.type === 'income') bal += e.amount;
+    else                      bal -= e.amount;
+    e.runningBalance = bal;
+  }
+  return ledger;
+}
+
 // ─── All-time DP Pending (tidak terikat periode) ───────────────────────────────
 
 export function calcAllTimePendingDp() {

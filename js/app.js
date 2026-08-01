@@ -40,6 +40,7 @@ window._cfCategoryLabels      = Cashflow.CATEGORY_LABELS;
 window._cfAllTimePendingDp    = Cashflow.calcAllTimePendingDp;
 window._cfIncomeBreakdown     = Cashflow.calcIncomeBreakdown;
 window._cfExpenseBreakdown    = Cashflow.calcExpenseBreakdown;
+window._cfAttachRunningBalance = Cashflow.attachRunningBalance;
 
 // ── goTab ────────────────────────────────────────────────────────────────────
 function goTab(tab, btn) {

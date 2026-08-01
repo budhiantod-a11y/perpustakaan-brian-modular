@@ -1146,6 +1146,7 @@ export function render() {
   if (S.currentTab === 'cashflow') {
     // Import helpers from cashflow module (available via window bridge)
     const ledger  = window._cfBuildLedger  ? window._cfBuildLedger(S.period.from, S.period.to)  : [];
+    if (window._cfAttachRunningBalance) window._cfAttachRunningBalance(ledger, 0);
     const summary    = window._cfCalcSummary       ? window._cfCalcSummary(ledger)       : { totalCashIn:0, totalCashOut:0, netCashflow:0, dpPending:0 };
     const allTimeDp  = window._cfAllTimePendingDp  ? window._cfAllTimePendingDp()        : { total:0, count:0 };
     const incomeBreakdown  = window._cfIncomeBreakdown  ? window._cfIncomeBreakdown(ledger)  : { total:0, items:[] };
@@ -1185,13 +1186,15 @@ export function render() {
     };
 
     const rows = displayLedger.length === 0
-      ? `<tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text3);font-size:13px">
+      ? `<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--text3);font-size:13px">
           ${ledger.length === 0 ? 'Belum ada data cashflow di periode ini' : 'Tidak ada entri yang cocok dengan filter'}
          </td></tr>`
       : displayLedger.map(e => {
           const isPending  = e.isAdvance && !e.delivered;
           const isAuto     = e.source === 'auto';
           const isIncome   = e.type   === 'income';
+          const bal        = e.runningBalance ?? 0;
+          const balColor   = bal < 0 ? 'var(--red)' : 'var(--text2)';
 
           return `<tr style="${isPending ? 'opacity:.75;font-style:italic' : ''}">
             <td style="color:var(--text3);white-space:nowrap;font-size:12px">${fmtDate(e.date)}</td>
@@ -1210,6 +1213,9 @@ export function render() {
             </td>
             <td style="text-align:right;font-weight:600;color:var(--red)">
               ${!isIncome ? fmt(e.amount) : '—'}
+            </td>
+            <td style="text-align:right;font-weight:600;white-space:nowrap;color:${balColor}">
+              ${fmt(bal)}
             </td>
             <td style="text-align:right">
               ${isAuto ? '' : `
@@ -1363,6 +1369,7 @@ export function render() {
                 <th>Kategori</th>
                 <th style="text-align:right">Masuk</th>
                 <th style="text-align:right">Keluar</th>
+                <th style="text-align:right">Saldo</th>
                 <th style="text-align:right"></th>
               </tr>
             </thead>
@@ -1373,6 +1380,7 @@ export function render() {
                 <td colspan="3" style="padding:10px 12px;color:var(--text2)">Total periode ini</td>
                 <td style="text-align:right;padding:10px 12px;color:var(--green)">${fmt(displayLedger.filter(e=>e.type==='income').reduce((s,e)=>s+e.amount,0))}</td>
                 <td style="text-align:right;padding:10px 12px;color:var(--red)">${fmt(displayLedger.filter(e=>e.type==='expense').reduce((s,e)=>s+e.amount,0))}</td>
+                <td style="text-align:right;padding:10px 12px;color:${(displayLedger[0]?.runningBalance ?? 0) < 0 ? 'var(--red)' : 'var(--text2)'}">${fmt(displayLedger[0]?.runningBalance ?? 0)}</td>
                 <td></td>
               </tr>
             </tfoot>` : ''}
