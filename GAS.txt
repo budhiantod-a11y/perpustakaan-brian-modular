@@ -12,9 +12,14 @@
 // 4. Copy URL deployment → paste di app Perpustakaan Brian (tombol Google Sheets)
 //
 // Sheets yang akan dibuat otomatis: books, sales, restocks, preorders, cashflows, drafts
+//
+// WAJIB ada 2 file lain di project yang sama (kode ini memanggil fungsinya):
+//   Shopee.gs   = isi GAS-Shopee.txt   (integrasi Shopee, docs/SHOPEE_SPEC.md)
+//   Pengaman.gs = isi GAS-Pengaman.txt (tolak sync yang menghapus banyak baris)
 // ═══════════════════════════════════════════════════════════════════════════
 
 function doGet(e) {
+  var shopeeRes = shopeeRouteGet_(e); if (shopeeRes) return shopeeRes;  // [Shopee]
   var action = (e && e.parameter && e.parameter.action) || 'ping';
 
   if (action === 'ping') {
@@ -64,6 +69,7 @@ function doPost(e) {
 // ── SYNC: Simpan data ke sheet ────────────────────────────────────────────
 function syncData(data) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var guardErr = syncGuard_(ss, data); if (guardErr) return jsonReply({ ok: false, error: guardErr });  // [Pengaman]
 
   // Sheet "books"
   writeSheet(ss, 'books', data.books || [], [
@@ -240,6 +246,8 @@ function syncData(data) {
     });
   }
 
+  shopeeSyncLinks_(ss, data);  // [Shopee]
+
   return jsonReply({
     ok: true,
     message: 'Synced '
@@ -392,7 +400,7 @@ function loadData() {
 
   return jsonReply({
     ok: true,
-    data: { books: books, sales: sales, restocks: restocks, preorders: preorders, cashflows: cashflows, drafts: drafts, laporanSettings: laporanSettings, rekonsiliasi: rekonsiliasi }
+    data: { books: books, sales: sales, restocks: restocks, preorders: preorders, cashflows: cashflows, drafts: drafts, laporanSettings: laporanSettings, rekonsiliasi: rekonsiliasi, shopee: shopeeLoad_(ss) }
   });
 }
 

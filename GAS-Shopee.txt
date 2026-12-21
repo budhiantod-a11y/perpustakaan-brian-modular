@@ -1,0 +1,595 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// Perpustakaan Brian — Integrasi Shopee (Google Apps Script)
+// Spec: docs/SHOPEE_SPEC.md
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// CARA PASANG (sekali):
+// 1. Di project Apps Script yang sama dengan GAS.txt → klik "+" di Files →
+//    Script → beri nama "Shopee" → paste seluruh isi file ini.
+// 2. Project Settings (ikon gear) → Script Properties → Add:
+//      SHOPEE_PARTNER_ID   = Partner ID dari Shopee Console
+//      SHOPEE_PARTNER_KEY  = Partner Key (RAHASIA — jangan ditulis di kode/chat)
+//      SHOPEE_HOST         = host API (sandbox atau live, lihat Shopee Console)
+//      SHOPEE_REDIRECT_URL = (opsional) URL /exec web app ini; kalau kosong pakai URL deployment
+//    Time zone project TIDAK perlu diubah (kode ini selalu pakai Asia/Jakarta). Di project asli
+//    jangan diubah: bisa menggeser tanggal yang dibaca loadData().
+// 3. Tambah 3 baris di file utama (GAS.txt di repo SUDAH berisi baris ini):
+//    a) Baris PERTAMA di dalam function doGet(e):
+//         var shopeeRes = shopeeRouteGet_(e); if (shopeeRes) return shopeeRes;
+//    b) Di loadData(), di object `data:` paling bawah, tambah key:
+//         ..., rekonsiliasi: rekonsiliasi, shopee: shopeeLoad_(ss) }
+//    c) Di syncData(data), sebelum `return`, tambah:
+//         shopeeSyncLinks_(ss, data);
+// 4. Deploy → Manage deployments → Edit (ikon pensil) → Version: New version → Deploy.
+//    (URL web app tetap sama, app gak perlu diubah.)
+// 5. Jalankan dari editor (pilih function di dropdown → Run):
+//      shopeeCheckConfig   → cek Script Properties
+//      shopeeConnectLink   → buka link di log, login & izinkan toko
+//      shopeeCheckShop     → cek token & info toko
+//      shopeeBackfill      → tarik pesanan 30 hari terakhir
+//      shopeeSetupTrigger  → pasang trigger harian ±23:00 WIB
+//
+// Sheet yang dibuat: shopee_orders (ditulis file ini), shopee_links (ditulis app via syncData).
+// ═══════════════════════════════════════════════════════════════════════════
+
+var SHOPEE_ORDERS_SHEET = 'shopee_orders';
+var SHOPEE_LINKS_SHEET  = 'shopee_links';
+var SHOPEE_TZ = 'Asia/Jakarta';
+// Kolom sheet shopee_orders: [kunci internal, judul di sheet (istilah Seller Centre)].
+// Urutan ini dipakai untuk sheet BARU. Sheet yang sudah ada dibaca & ditulis berdasarkan JUDUL
+// kolom (judul lama = kunci internal juga dikenali), jadi kolom boleh digeser dan kolom buatan
+// sendiri dipertahankan. Jangan ganti teks judul di sheet.
+var SHOPEE_ORDER_COLUMNS = [
+  ['orderSn',        'No. Pesanan'],
+  ['status',         'Status'],
+  ['buyer',          'Pembeli'],
+  ['lines_json',     'Produk (data)'],
+  ['buyerTotal',     'Total Dibayar Pembeli'],
+  ['netIncome',      'Total Penghasilan'],
+  ['netFinal',       'Penghasilan Final'],
+  ['shopeeFees',     'Total Biaya Shopee'],
+  ['commissionFee',  'Biaya Administrasi'],
+  ['processingFee',  'Biaya Proses Pesanan'],
+  ['serviceFee',     'Biaya Layanan + Gratis Ongkir XTRA'],
+  ['transactionFee', 'Biaya Transaksi'],
+  ['createTime',     'Waktu Pesanan Dibuat'],
+  ['payTime',        'Waktu Pembayaran'],
+  ['shipTime',       'Waktu Pengiriman'],
+  ['updateTime',     'Update Terakhir'],
+  ['pulledAt',       'Ditarik Pada']
+];
+var SHOPEE_ORDER_HEADERS = SHOPEE_ORDER_COLUMNS.map(function(c) { return c[0]; });
+// Kolom rincian biaya → field order_income Shopee. shopeeFees = jumlah semuanya.
+// service_fee dari API = Biaya Gratis Ongkir XTRA + Biaya Layanan Promo XTRA (gak dipisah oleh API).
+var SHOPEE_FEE_FIELDS = {
+  commissionFee:  'commission_fee',
+  processingFee:  'seller_order_processing_fee',
+  serviceFee:     'service_fee',
+  transactionFee: 'seller_transaction_fee'
+};
+var SHOPEE_LINK_HEADERS = ['orderSn', 'saleId', 'netRecorded', 'lines_json', 'recordedAt'];
+var SHOPEE_LOAD_DAYS = 180;   // pesanan lebih lama dari ini gak dikirim ke app (biar payload kecil)
+
+// ═══════════════════════════════════════════════════════════════════════════
+// FUNCTION YANG DIJALANKAN MANUAL DARI EDITOR
+// ═══════════════════════════════════════════════════════════════════════════
+
+function shopeeCheckConfig() {
+  var c = shopeeCfg_();
+  Logger.log('✓ Partner ID: %s', c.id);
+  Logger.log('✓ Partner Key: terisi (%s karakter)', c.key.length);
+  Logger.log('✓ Host: %s', c.host);
+  Logger.log('Redirect URL: %s', shopeeRedirectUrl_());
+  Logger.log('Time zone project: %s', Session.getScriptTimeZone());
+}
+
+function shopeeConnectLink() {
+  var c = shopeeCfg_();
+  var path = '/api/v2/shop/auth_partner';
+  var ts = shopeeNow_();
+  var url = c.host + path + '?' + shopeeQs_({
+    partner_id: c.id,
+    timestamp: ts,
+    sign: shopeeHmac_(c.key, c.id + path + ts),
+    redirect: shopeeRedirectUrl_()
+  });
+  Logger.log('Buka link ini (berlaku ±5 menit), login akun penjual, lalu izinkan:\n%s', url);
+}
+
+function shopeeCheckShop() {
+  var shop = shopeeGetShop_();
+  var c = shopeeCfg_();
+  var path = '/api/v2/shop/get_shop_info';
+  var ts = shopeeNow_();
+  // get_shop_info balikin field di top level, bukan di `response`
+  var info = shopeeFetch_(c.host + path + '?' + shopeeQs_({
+    partner_id: c.id, timestamp: ts, access_token: shop.access_token, shop_id: shop.shop_id,
+    sign: shopeeHmac_(c.key, c.id + path + ts + shop.access_token + shop.shop_id)
+  }), { method: 'get' });
+  Logger.log('✓ Toko: %s (shop_id %s, status %s)', info.shop_name, shop.shop_id, info.status);
+  Logger.log('Token berlaku s/d %s', shopeeFmt_(shop.expire_at));
+}
+
+function shopeeBackfill() {
+  var days = 30;   // ubah kalau perlu tarik lebih jauh
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('Penarikan lain sedang berjalan, tunggu selesai lalu Run lagi');
+  try {
+    var shop = shopeeGetShop_();
+    var now = shopeeNow_();
+    var n = shopeePullRange_(shop, now - days * 86400, now);
+    var p = shopeeProps_();
+    if (!p.getProperty('SHOPEE_LAST_PULL')) p.setProperty('SHOPEE_LAST_PULL', String(now));
+    Logger.log('✓ Backfill %s hari: %s pesanan ditulis ke %s', days, n, SHOPEE_ORDERS_SHEET);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function shopeeSetupTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function(t) {
+    if (t.getHandlerFunction() === 'shopeePullTrigger') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('shopeePullTrigger')
+    .timeBased().everyDays(1).atHour(23).nearMinute(0).inTimezone(SHOPEE_TZ)
+    .create();
+  Logger.log('✓ Trigger harian dipasang (Google jalankan di sekitar 23:00 WIB, ±15 menit)');
+}
+
+// Tampilkan rincian biaya (angka di order_income) untuk 1 pesanan, buat cek rumus shopeeFees.
+// Ganti orderSn di bawah, lalu Run. Hanya angka yang di-log (tanpa data pembeli / item).
+function shopeeDebugEscrow() {
+  var orderSn = 'ISI_NO_PESANAN';   // contoh: 2612163ABCDEF
+  var shop = shopeeGetShop_();
+  var d = shopeeCall_(shop, 'get', '/api/v2/payment/get_escrow_detail', { order_sn: orderSn });
+  var inc = (d && d.order_income) || {};
+  Object.keys(inc).sort().forEach(function(k) {
+    if (typeof inc[k] === 'number' && inc[k] !== 0) Logger.log('%s = %s', k, inc[k]);
+  });
+}
+
+// Dipanggil trigger harian. Throw kalau gagal supaya Google kirim email notifikasi error.
+function shopeePullTrigger() {
+  var res = shopeePull_();
+  if (!res.ok) throw new Error('Tarik Shopee gagal: ' + res.error);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// HOOK KE FILE UTAMA (doGet / loadData / syncData)
+// ═══════════════════════════════════════════════════════════════════════════
+
+// Return output kalau request ini urusan Shopee, null kalau bukan.
+function shopeeRouteGet_(e) {
+  var prm = (e && e.parameter) || {};
+  if (prm.code && prm.shop_id) return shopeeHandleCallback_(prm.code, prm.shop_id);
+  if (prm.action === 'shopee_pull') return jsonReply(shopeePull_());
+  return null;
+}
+
+// Dipanggil dari loadData(). Error di bagian Shopee TIDAK boleh menggagalkan loadData,
+// karena kalau load gagal app jatuh ke data lokal dan bisa menimpa Sheets saat sync.
+function shopeeLoad_(ss) {
+  try {
+    return shopeeLoadUnsafe_(ss);
+  } catch (err) {
+    Logger.log('shopeeLoad_ error (diabaikan, loadData tetap jalan): %s', err.message);
+    return { orders: [], links: [], connected: false, error: String(err.message) };
+  }
+}
+
+function shopeeLoadUnsafe_(ss) {
+  var cutoff = Utilities.formatDate(new Date(Date.now() - SHOPEE_LOAD_DAYS * 86400000), SHOPEE_TZ, 'yyyy-MM-dd');
+  var orders = readSheet(ss, SHOPEE_ORDERS_SHEET, function(row, headers) {
+    var raw = rowToObj(row, headers), o = {};
+    Object.keys(raw).forEach(function(h) { o[shopeeColKey_(h)] = raw[h]; });
+    o.orderSn    = String(o.orderSn || '');
+    o.lines      = shopeeParseJson_(o.lines_json, []);
+    delete o.lines_json;
+    o.buyerTotal = Number(o.buyerTotal) || 0;
+    o.netIncome  = o.netIncome === '' ? null : (Number(o.netIncome) || 0);
+    o.netFinal   = o.netFinal === 'TRUE';
+    o.shopeeFees = Number(o.shopeeFees) || 0;
+    Object.keys(SHOPEE_FEE_FIELDS).forEach(function(col) { o[col] = Number(o[col]) || 0; });
+    return o;
+  }).filter(function(o) {
+    return o.orderSn && String(o.createTime || o.updateTime).slice(0, 10) >= cutoff;
+  });
+
+  var links = readSheet(ss, SHOPEE_LINKS_SHEET, function(row, headers) {
+    var l = rowToObj(row, headers);
+    l.orderSn     = String(l.orderSn || '');
+    l.saleId      = Number(l.saleId) || l.saleId;
+    l.netRecorded = Number(l.netRecorded) || 0;
+    l.lines       = shopeeParseJson_(l.lines_json, []);
+    delete l.lines_json;
+    return l;
+  }).filter(function(l) { return l.orderSn; });
+
+  var p = shopeeProps_();
+  return {
+    orders: orders,
+    links: links,
+    connected: !!p.getProperty('SHOPEE_SHOP'),
+    lastResult: shopeeParseJson_(p.getProperty('SHOPEE_LAST_RESULT'), null)
+  };
+}
+
+// Ditulis hanya kalau app memang kirim shopeeLinks — app versi lama (tanpa fitur Shopee)
+// gak boleh ngosongin sheet ini.
+function shopeeSyncLinks_(ss, data) {
+  if (!data || !Array.isArray(data.shopeeLinks)) return;
+  try {
+    shopeeWriteLinks_(ss, data.shopeeLinks);
+  } catch (err) {
+    // Jangan gagalkan syncData (sheet lain sudah tertulis)
+    Logger.log('shopeeSyncLinks_ error (diabaikan): %s', err.message);
+  }
+}
+
+function shopeeWriteLinks_(ss, links) {
+  writeSheet(ss, SHOPEE_LINKS_SHEET, links, SHOPEE_LINK_HEADERS, function(l) {
+    return [
+      String(l.orderSn || ''), l.saleId || '', Number(l.netRecorded) || 0,
+      JSON.stringify(l.lines || []), l.recordedAt || ''
+    ];
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// OTORISASI TOKO
+// ═══════════════════════════════════════════════════════════════════════════
+
+function shopeeHandleCallback_(code, shopId) {
+  try {
+    var t = shopeeTokenCall_('/api/v2/auth/token/get', { code: String(code), shop_id: Number(shopId) });
+    shopeeSaveShop_({ shop_id: Number(shopId), access_token: t.access_token, refresh_token: t.refresh_token, expire_at: t.expire_at });
+    return HtmlService.createHtmlOutput(
+      '<div style="font-family:sans-serif;padding:24px"><h3>✓ Toko Shopee terhubung</h3>' +
+      '<p>Shop ID ' + Number(shopId) + '. Tab ini boleh ditutup.</p></div>');
+  } catch (err) {
+    return HtmlService.createHtmlOutput(
+      '<div style="font-family:sans-serif;padding:24px"><h3>Gagal menghubungkan toko</h3><p>' +
+      shopeeEsc_(err.message) + '</p><p>Jalankan shopeeConnectLink lagi untuk link baru.</p></div>');
+  }
+}
+
+function shopeeTokenCall_(path, body) {
+  var c = shopeeCfg_();
+  var ts = shopeeNow_();
+  body.partner_id = Number(c.id);
+  var json = shopeeFetch_(c.host + path + '?' + shopeeQs_({
+    partner_id: c.id, timestamp: ts, sign: shopeeHmac_(c.key, c.id + path + ts)
+  }), { method: 'post', contentType: 'application/json', payload: JSON.stringify(body) });
+  if (!json.access_token) throw new Error('Token kosong dari Shopee: ' + JSON.stringify(json).slice(0, 200));
+  return {
+    access_token: json.access_token,
+    refresh_token: json.refresh_token,
+    expire_at: shopeeNow_() + (Number(json.expire_in) || 14400)
+  };
+}
+
+function shopeeSaveShop_(shop) {
+  shopeeProps_().setProperty('SHOPEE_SHOP', JSON.stringify(shop));
+}
+
+// Access token ±4 jam, refresh token 30 hari (dan diperbarui tiap refresh).
+function shopeeGetShop_() {
+  var raw = shopeeProps_().getProperty('SHOPEE_SHOP');
+  if (!raw) throw new Error('Toko Shopee belum terhubung. Jalankan shopeeConnectLink.');
+  var shop = JSON.parse(raw);
+  if (shop.expire_at - shopeeNow_() > 600) return shop;
+  var t = shopeeTokenCall_('/api/v2/auth/access_token/get', {
+    refresh_token: shop.refresh_token, shop_id: Number(shop.shop_id)
+  });
+  shop.access_token = t.access_token;
+  shop.refresh_token = t.refresh_token;
+  shop.expire_at = t.expire_at;
+  shopeeSaveShop_(shop);
+  return shop;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// TARIK PESANAN
+// ═══════════════════════════════════════════════════════════════════════════
+
+function shopeePull_() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return { ok: false, error: 'Penarikan lain sedang berjalan, coba lagi sebentar' };
+  var p = shopeeProps_();
+  var now = shopeeNow_();
+  try {
+    var shop = shopeeGetShop_();
+    var last = Number(p.getProperty('SHOPEE_LAST_PULL')) || (now - 86400);
+    // Mundur 1 jam supaya pesanan di perbatasan jendela gak kelewat (upsert = aman dobel)
+    var n = shopeePullRange_(shop, last - 3600, now);
+    p.setProperty('SHOPEE_LAST_PULL', String(now));
+    var res = { ok: true, count: n, at: shopeeFmt_(now) };
+    p.setProperty('SHOPEE_LAST_RESULT', JSON.stringify(res));
+    return res;
+  } catch (err) {
+    var fail = { ok: false, error: err.message, at: shopeeFmt_(now) };
+    p.setProperty('SHOPEE_LAST_RESULT', JSON.stringify(fail));
+    return fail;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function shopeePullRange_(shop, from, to) {
+  var sns = shopeeListOrderSns_(shop, from, to);
+  var seen = {};
+  sns = sns.filter(function(sn) { if (seen[sn]) return false; seen[sn] = true; return true; });
+
+  var rows = [];
+  for (var i = 0; i < sns.length; i += 50) {
+    var chunk = sns.slice(i, i + 50);
+    var details = shopeeGetOrderDetails_(shop, chunk);
+    var escrows = shopeeGetEscrows_(shop, details
+      .filter(function(o) { return o.order_status !== 'UNPAID'; })
+      .map(function(o) { return o.order_sn; }));
+    details.forEach(function(o) { rows.push(shopeeOrderRow_(o, escrows[o.order_sn])); });
+  }
+  shopeeUpsertOrders_(rows);
+  return rows.length;
+}
+
+// Shopee batasi rentang update_time maks 15 hari per call → dipecah per 14 hari.
+function shopeeListOrderSns_(shop, from, to) {
+  var sns = [];
+  var STEP = 14 * 86400;
+  for (var start = from; start < to; start += STEP) {
+    var end = Math.min(to, start + STEP);
+    var cursor = '';
+    for (var page = 0; page < 50; page++) {
+      var r = shopeeCall_(shop, 'get', '/api/v2/order/get_order_list', {
+        time_range_field: 'update_time', time_from: start, time_to: end, page_size: 100, cursor: cursor
+      });
+      (r.order_list || []).forEach(function(o) { sns.push(o.order_sn); });
+      if (!r.more) break;
+      cursor = r.next_cursor;
+    }
+  }
+  return sns;
+}
+
+function shopeeGetOrderDetails_(shop, sns) {
+  if (!sns.length) return [];
+  var r = shopeeCall_(shop, 'get', '/api/v2/order/get_order_detail', {
+    order_sn_list: sns.join(','),
+    response_optional_fields: 'buyer_username,total_amount,item_list,pay_time,pickup_done_time'
+  });
+  return r.order_list || [];
+}
+
+// Escrow = estimasi/akhir uang yang diterima penjual setelah potongan Shopee.
+// Coba endpoint batch dulu; yang gak ketemu diambil satu-satu.
+function shopeeGetEscrows_(shop, sns) {
+  var out = {};
+  if (!sns.length) return out;
+  try {
+    var r = shopeeCall_(shop, 'post', '/api/v2/payment/get_escrow_detail_batch', null, { order_sn_list: sns });
+    var list = Array.isArray(r) ? r : ((r && (r.order_list || r.escrow_detail_list)) || []);
+    list.forEach(function(item) {
+      var d = item.escrow_detail || item;
+      if (d && d.order_sn && d.order_income) out[d.order_sn] = d.order_income;
+    });
+  } catch (err) {
+    Logger.log('Escrow batch gagal, ambil satu-satu: %s', err.message);
+  }
+  sns.forEach(function(sn) {
+    if (out[sn]) return;
+    try {
+      var d = shopeeCall_(shop, 'get', '/api/v2/payment/get_escrow_detail', { order_sn: sn });
+      if (d && d.order_income) out[sn] = d.order_income;
+    } catch (err) {
+      Logger.log('Escrow %s belum ada: %s', sn, err.message);
+    }
+  });
+  return out;
+}
+
+function shopeeOrderRow_(o, income) {
+  var lines = (o.item_list || []).map(function(it) {
+    return {
+      itemId: it.item_id, modelId: it.model_id || 0,
+      itemName: it.item_name || '', modelName: it.model_name || '',
+      itemSku: it.item_sku || '', modelSku: it.model_sku || '',
+      qty: Number(it.model_quantity_purchased) || 0,
+      price: Number(it.model_discounted_price) || 0
+    };
+  });
+  var row = {
+    orderSn: o.order_sn, status: o.order_status || '', buyer: o.buyer_username || '',
+    lines_json: JSON.stringify(lines), buyerTotal: Number(o.total_amount) || 0,
+    netIncome: '', netFinal: o.order_status === 'COMPLETED' ? 'TRUE' : 'FALSE', shopeeFees: '',
+    createTime: shopeeFmt_(o.create_time), payTime: shopeeFmt_(o.pay_time),
+    shipTime: shopeeFmt_(o.pickup_done_time), updateTime: shopeeFmt_(o.update_time),
+    pulledAt: shopeeFmt_(shopeeNow_())
+  };
+  Object.keys(SHOPEE_FEE_FIELDS).forEach(function(col) { row[col] = ''; });
+  if (income && income.escrow_amount !== undefined && income.escrow_amount !== null) {
+    row.netIncome = Number(income.escrow_amount) || 0;
+    var total = 0;
+    Object.keys(SHOPEE_FEE_FIELDS).forEach(function(col) {
+      row[col] = Number(income[SHOPEE_FEE_FIELDS[col]]) || 0;
+      total += row[col];
+    });
+    row.shopeeFees = total;
+  }
+  return row;
+}
+
+// Upsert by orderSn: baca sheet sekali, ubah di memory, tulis sekali.
+// Kolom dicocokkan lewat NAMA judul (baris 1), bukan posisi: urutan kolom di sheet dipertahankan,
+// kolom buatan sendiri ikut dipertahankan isinya, kolom script yang belum ada ditambah di ujung.
+// Semua sel disimpan sebagai teks (format @) supaya Sheets gak convert tanggal/angka.
+function shopeeUpsertOrders_(rows) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(SHOPEE_ORDERS_SHEET) || ss.insertSheet(SHOPEE_ORDERS_SHEET);
+  var lastRow = sh.getLastRow();
+  var lastCol = sh.getLastColumn();
+  var grid = lastRow >= 1 && lastCol >= 1 ? sh.getRange(1, 1, lastRow, lastCol).getDisplayValues() : [];
+
+  // keys[c] = kunci internal kolom c (judul lama/baru dikenali; kolom buatan sendiri = teks judulnya)
+  var keys = (grid[0] || []).map(function(h) { return shopeeColKey_(String(h).trim()); });
+  var recognized = keys.indexOf('orderSn') > -1;
+  if (!recognized) { keys = []; grid = []; }   // sheet kosong / bukan format kita
+  SHOPEE_ORDER_HEADERS.forEach(function(k) { if (keys.indexOf(k) === -1) keys.push(k); });
+
+  var data = grid.slice(1).map(function(r) {
+    var obj = {};
+    keys.forEach(function(k, c) { if (k && c < r.length) obj[k] = r[c]; });
+    return obj;
+  });
+
+  // Kolom yang dipertahankan kalau escrow gagal diambil
+  var KEEP = ['netIncome', 'shopeeFees'].concat(Object.keys(SHOPEE_FEE_FIELDS));
+  // Bersihkan No. Pesanan dobel yang sudah ada: simpan baris dengan "Ditarik Pada" terbaru,
+  // isi kolom buatan sendiri dari baris yang dibuang tetap dibawa kalau di baris yang disimpan kosong.
+  var index = {}, deduped = [];
+  data.forEach(function(r) {
+    if (!r.orderSn) { deduped.push(r); return; }
+    var sn = String(r.orderSn), j = index[sn];
+    if (j === undefined) { index[sn] = deduped.length; deduped.push(r); return; }
+    var keep = String(r.pulledAt || '') > String(deduped[j].pulledAt || '') ? r : deduped[j];
+    var drop = keep === r ? deduped[j] : r;
+    Object.keys(drop).forEach(function(k) { if (keep[k] === undefined || keep[k] === '') keep[k] = drop[k]; });
+    deduped[j] = keep;
+  });
+  data = deduped;
+  rows.forEach(function(r) {
+    var i = index[String(r.orderSn)];
+    if (i === undefined) {
+      index[String(r.orderSn)] = data.length;
+      data.push(r);
+    } else {
+      var old = data[i];
+      if (r.netIncome === '' && old.netIncome !== '' && old.netIncome !== undefined) {
+        KEEP.forEach(function(k) { r[k] = old[k]; });
+      }
+      // Kolom buatan sendiri (bukan dari script) tetap dibawa
+      Object.keys(old).forEach(function(k) { if (!(k in r)) r[k] = old[k]; });
+      data[i] = r;
+    }
+  });
+
+  var W = keys.length;
+  var all = [keys.map(shopeeColLabel_)].concat(data.map(function(r) {
+    return keys.map(function(k) { var v = r[k]; return v === null || v === undefined ? '' : String(v); });
+  }));
+  var range = sh.getRange(1, 1, all.length, W);
+  range.setNumberFormat('@');
+  range.setValues(all);
+  // Hapus sisa baris lama di bawah (mis. setelah dobel dibersihkan). Hanya kalau sheet tadi
+  // memang terbaca sebagai format kita, supaya gak menghapus data yang gak kita kenal.
+  if (recognized && lastRow > all.length) {
+    sh.getRange(all.length + 1, 1, lastRow - all.length, Math.max(W, lastCol)).clearContent();
+  }
+  sh.getRange(1, 1, 1, W).setFontWeight('bold');
+  sh.setFrozenRows(1);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// HELPER
+// ═══════════════════════════════════════════════════════════════════════════
+
+function shopeeProps_() { return PropertiesService.getScriptProperties(); }
+
+// Judul kolom di sheet → kunci internal. Kenal judul baru (Seller Centre) dan judul lama (= kunci).
+// Judul yang gak dikenal (kolom buatan sendiri) dikembalikan apa adanya.
+function shopeeColKey_(header) {
+  for (var i = 0; i < SHOPEE_ORDER_COLUMNS.length; i++) {
+    if (header === SHOPEE_ORDER_COLUMNS[i][0] || header === SHOPEE_ORDER_COLUMNS[i][1]) return SHOPEE_ORDER_COLUMNS[i][0];
+  }
+  return header;
+}
+
+function shopeeColLabel_(key) {
+  for (var i = 0; i < SHOPEE_ORDER_COLUMNS.length; i++) {
+    if (key === SHOPEE_ORDER_COLUMNS[i][0]) return SHOPEE_ORDER_COLUMNS[i][1];
+  }
+  return key;
+}
+
+function shopeeCfg_() {
+  var p = shopeeProps_();
+  var id = p.getProperty('SHOPEE_PARTNER_ID');
+  var key = p.getProperty('SHOPEE_PARTNER_KEY');
+  var host = p.getProperty('SHOPEE_HOST');
+  if (!id || !key || !host) {
+    throw new Error('Script Properties SHOPEE_PARTNER_ID / SHOPEE_PARTNER_KEY / SHOPEE_HOST belum diisi');
+  }
+  return { id: String(id).trim(), key: String(key).trim(), host: String(host).trim().replace(/\/+$/, '') };
+}
+
+function shopeeRedirectUrl_() {
+  return shopeeProps_().getProperty('SHOPEE_REDIRECT_URL') || ScriptApp.getService().getUrl();
+}
+
+function shopeeNow_() { return Math.floor(Date.now() / 1000); }
+
+function shopeeFmt_(ts) {
+  return ts ? Utilities.formatDate(new Date(Number(ts) * 1000), SHOPEE_TZ, 'yyyy-MM-dd HH:mm') : '';
+}
+
+// HMAC-SHA256 hex lowercase (format sign Shopee v2)
+function shopeeHmac_(key, message) {
+  var bytes = Utilities.computeHmacSha256Signature(message, key, Utilities.Charset.UTF_8);
+  return bytes.map(function(b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+}
+
+function shopeeQs_(obj) {
+  return Object.keys(obj)
+    .filter(function(k) { return obj[k] !== undefined && obj[k] !== null && obj[k] !== ''; })
+    .map(function(k) { return encodeURIComponent(k) + '=' + encodeURIComponent(obj[k]); })
+    .join('&');
+}
+
+// Gangguan jaringan (mis. "Address unavailable") dicoba ulang maks 3x. Pesan error gak memuat
+// query string, supaya access_token / sign gak ikut tampil di log.
+function shopeeFetch_(url, opts) {
+  opts.muteHttpExceptions = true;
+  var path = String(url).split('?')[0].replace(/^https?:\/\/[^\/]+/, '');
+  var res;
+  for (var attempt = 1; ; attempt++) {
+    try {
+      res = UrlFetchApp.fetch(url, opts);
+      break;
+    } catch (e) {
+      var msg = String(e && e.message || e).replace(/\?\S*/g, '?…');
+      if (attempt >= 3) throw new Error('Gagal menghubungi Shopee (' + path + ') setelah 3x coba: ' + msg);
+      Logger.log('Gangguan jaringan ke %s, coba lagi (%s): %s', path, attempt, msg);
+      Utilities.sleep(3000 * attempt);
+    }
+  }
+  var text = res.getContentText();
+  var json;
+  try { json = JSON.parse(text); }
+  catch (e) { throw new Error('HTTP ' + res.getResponseCode() + ', bukan JSON: ' + text.slice(0, 200)); }
+  if (json.error) throw new Error(json.error + (json.message ? ' — ' + json.message : ''));
+  return json;
+}
+
+function shopeeCall_(shop, method, path, query, body) {
+  var c = shopeeCfg_();
+  var ts = shopeeNow_();
+  var q = {
+    partner_id: c.id, timestamp: ts, access_token: shop.access_token, shop_id: shop.shop_id,
+    sign: shopeeHmac_(c.key, c.id + path + ts + shop.access_token + shop.shop_id)
+  };
+  if (query) Object.keys(query).forEach(function(k) { q[k] = query[k]; });
+  var opts = { method: method };
+  if (body) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(body); }
+  return shopeeFetch_(c.host + path + '?' + shopeeQs_(q), opts).response;
+}
+
+function shopeeParseJson_(s, fallback) {
+  if (s === '' || s === null || s === undefined) return fallback;
+  try { return JSON.parse(s); } catch (e) { return fallback; }
+}
+
+function shopeeEsc_(s) {
+  return String(s).replace(/[&<>"]/g, function(ch) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch];
+  });
+}

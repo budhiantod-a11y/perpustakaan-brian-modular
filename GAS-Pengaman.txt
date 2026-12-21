@@ -1,0 +1,83 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// Perpustakaan Brian — Pengaman sync (Google Apps Script)
+//
+// Masalah yang dicegah: app mengirim data lama (mis. penjualan cuma sampai
+// September) lalu syncData() menimpa Sheet yang isinya lebih baru.
+//
+// Cara kerja: sebelum syncData menulis apa pun, jumlah baris yang dikirim app
+// dibandingkan dengan jumlah baris di Sheet. Kalau ada tabel yang BERKURANG
+// lebih dari SYNC_GUARD_MAX_DROP baris, sync DITOLAK seluruhnya (tidak ada
+// sheet yang ditulis) dan app menampilkan "⛔ Ditolak: data lama, refresh app".
+// Hapus 1–5 transaksi seperti biasa tetap boleh.
+//
+// PASANG:
+// 1. File baru: + → Script → nama "Pengaman" → paste seluruh isi file ini.
+// 2. Di Code.gs (GAS.txt di repo SUDAH berisi baris ini), di dalam function syncData(data), tepat di BAWAH baris
+//      var ss = SpreadsheetApp.getActiveSpreadsheet();
+//    tambahkan:
+//      var guardErr = syncGuard_(ss, data); if (guardErr) return jsonReply({ ok: false, error: guardErr });  // [Pengaman]
+//
+// KALAU MEMANG MAU HAPUS BANYAK SEKALIGUS (jarang):
+//   Project Settings → Script Properties → tambah SYNC_GUARD_OFF = TRUE,
+//   lakukan sync, lalu HAPUS lagi property itu.
+//
+// JEJAK: setiap sync mencatat jumlah baris di log (Executions → klik baris doPost).
+//   Sync yang ditolak juga disimpan di Script Property SYNC_GUARD_LAST.
+// ═══════════════════════════════════════════════════════════════════════════
+
+var SYNC_GUARD_MAX_DROP = 5;
+
+// Tabel yang dijaga: nama sheet → nama field di payload app
+var SYNC_GUARD_TABLES = [
+  ['books', 'books'],
+  ['sales', 'sales'],
+  ['restocks', 'restocks'],
+  ['preorders', 'preorders'],
+  ['cashflows', 'cashflows']
+];
+
+// Return null kalau aman, atau pesan error kalau sync harus ditolak.
+function syncGuard_(ss, data) {
+  try {
+    data = data || {};
+    var props = PropertiesService.getScriptProperties();
+    var off = String(props.getProperty('SYNC_GUARD_OFF') || '').toUpperCase() === 'TRUE';
+    var report = [], problems = [];
+
+    SYNC_GUARD_TABLES.forEach(function(t) {
+      var sheetName = t[0], field = t[1];
+      var sheet = ss.getSheetByName(sheetName);
+      var existing = sheet ? Math.max(sheet.getLastRow() - 1, 0) : 0;
+      var incoming = Array.isArray(data[field]) ? data[field].length : 0;
+      report.push(sheetName + ' ' + existing + '→' + incoming);
+      if (existing - incoming > SYNC_GUARD_MAX_DROP) {
+        problems.push(sheetName + ' berkurang ' + (existing - incoming) + ' baris (Sheet ' + existing + ', app ' + incoming + ')');
+      }
+    });
+
+    Logger.log('sync: %s%s', report.join(', '), off ? ' [SYNC_GUARD_OFF]' : '');
+
+    if (!problems.length || off) return null;
+
+    var msg = 'Sync ditolak pengaman: ' + problems.join('; ') +
+      '. Kemungkinan app memakai data lama. Refresh app (Ctrl+F5) lalu cek datanya.';
+    props.setProperty('SYNC_GUARD_LAST', JSON.stringify({
+      at: Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss'),
+      problems: problems
+    }));
+    Logger.log(msg);
+    return msg;
+  } catch (err) {
+    // Pengaman sendiri error → lebih aman TOLAK daripada menimpa
+    Logger.log('syncGuard_ error: %s', err.message);
+    return 'Sync ditolak: pengaman error (' + err.message + ')';
+  }
+}
+
+// Tes manual dari editor (Run → syncGuardTest). TIDAK menulis ke sheet mana pun:
+// pura-pura app kirim data kosong → pengaman harus menolak.
+function syncGuardTest() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var res = syncGuard_(ss, {});
+  Logger.log(res ? '✓ Pengaman bekerja (kiriman kosong ditolak)' : '✗ Pengaman TIDAK menolak, kabari Claude');
+}
