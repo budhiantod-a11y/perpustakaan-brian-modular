@@ -109,7 +109,7 @@ Memori **listing → buku**. 1 baris per listing+variasi.
 
 | Kolom | Isi |
 |---|---|
-| listingKey | `itemId:modelId` (`modelId` = `0` kalau listing tanpa variasi). Kunci unik |
+| listingKey | `itemId_modelId` (`modelId` = `0` kalau listing tanpa variasi). Kunci unik. Pemisah `_`, bukan `:` — `writeSheet` pakai `setValues` biasa, jadi `123:0` bisa dibaca Sheets sebagai jam |
 | itemName | Nama listing saat dipetakan (cuma buat dibaca manusia; kunci tetap ID) |
 | modelName | Nama variasi saat dipetakan |
 | books_json | `[{bookId, qty}]` = isi **1 unit** listing. Listing satuan: `[{bookId, qty:1}]`. Listing paket: beberapa buku |
@@ -321,7 +321,7 @@ Aturan:
 
 1. ✅ `GAS-Shopee` + hook `doGet` / `loadData` / `syncData` → diuji di sheet salinan, lalu live (Version 17)
 2. ✅ Go Live, backfill 30 hari di sheet asli
-3. GAS: sheet `shopee_map` (baca di `shopeeLoad_`, tulis di `shopeeSyncLinks_`) → deploy versi baru
+3. ✅ (kode, 22 Des 2026) GAS: sheet `shopee_map` (baca di `shopeeLoad_`, tulis di `shopeeSyncLinks_`) + `shopee_links`/`shopee_map` masuk pengaman sebagai tabel opsional. **Belum dipasang** — dipasang + deploy bareng rilis tab Shopee (langkah 6), karena sebelum itu app belum mengirim `shopeeMap`
 4. Tab Shopee read-only (daftar per tanggal kirim + net + status ✅/⚠️)
 5. Modal mapping + saran judul + simpan ke `shopee_map`
 6. Catat satu pesanan → sale + `shopee_links` (gabung buku sama, cek stok)

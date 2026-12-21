@@ -34,6 +34,7 @@
 
 var SHOPEE_ORDERS_SHEET = 'shopee_orders';
 var SHOPEE_LINKS_SHEET  = 'shopee_links';
+var SHOPEE_MAP_SHEET    = 'shopee_map';
 var SHOPEE_TZ = 'Asia/Jakarta';
 // Kolom sheet shopee_orders: [kunci internal, judul di sheet (istilah Seller Centre)].
 // Urutan ini dipakai untuk sheet BARU. Sheet yang sudah ada dibaca & ditulis berdasarkan JUDUL
@@ -71,6 +72,9 @@ var SHOPEE_FEE_FIELDS = {
 // Kolom uang: ditulis ke sheet sebagai ANGKA (bisa di-SUM), kolom lain sebagai teks
 var SHOPEE_MONEY_KEYS = ['buyerTotal', 'netIncome', 'shopeeFees'].concat(Object.keys(SHOPEE_FEE_FIELDS));
 var SHOPEE_LINK_HEADERS = ['orderSn', 'saleId', 'netRecorded', 'lines_json', 'recordedAt'];
+// Mapping listing → buku. listingKey = itemId_modelId (pakai '_' bukan ':' — '123:0' bisa
+// dibaca Sheets sebagai jam). books_json = isi 1 unit listing: [{bookId, qty}].
+var SHOPEE_MAP_HEADERS = ['listingKey', 'itemName', 'modelName', 'books_json', 'updatedAt'];
 var SHOPEE_LOAD_DAYS = 180;   // pesanan lebih lama dari ini gak dikirim ke app (biar payload kecil)
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -208,25 +212,45 @@ function shopeeLoadUnsafe_(ss) {
     return l;
   }).filter(function(l) { return l.orderSn; });
 
+  var map = readSheet(ss, SHOPEE_MAP_SHEET, function(row, headers) {
+    var m = rowToObj(row, headers);
+    m.listingKey = String(m.listingKey || '');
+    m.books      = shopeeParseJson_(m.books_json, []);
+    delete m.books_json;
+    return m;
+  }).filter(function(m) { return m.listingKey; });
+
   var p = shopeeProps_();
   return {
     orders: orders,
     links: links,
+    map: map,
     connected: !!p.getProperty('SHOPEE_SHOP'),
     lastResult: shopeeParseJson_(p.getProperty('SHOPEE_LAST_RESULT'), null)
   };
 }
 
-// Ditulis hanya kalau app memang kirim shopeeLinks — app versi lama (tanpa fitur Shopee)
-// gak boleh ngosongin sheet ini.
+// Dipanggil dari syncData. shopee_links / shopee_map masing-masing ditulis HANYA kalau app
+// memang kirim array-nya — app versi lama (tanpa fitur Shopee) gak boleh ngosongin sheet ini.
 function shopeeSyncLinks_(ss, data) {
-  if (!data || !Array.isArray(data.shopeeLinks)) return;
-  try {
-    shopeeWriteLinks_(ss, data.shopeeLinks);
-  } catch (err) {
-    // Jangan gagalkan syncData (sheet lain sudah tertulis)
-    Logger.log('shopeeSyncLinks_ error (diabaikan): %s', err.message);
+  if (!data) return;
+  if (Array.isArray(data.shopeeLinks)) {
+    try { shopeeWriteLinks_(ss, data.shopeeLinks); }
+    catch (err) { Logger.log('shopeeSyncLinks_ links error (diabaikan): %s', err.message); }
   }
+  if (Array.isArray(data.shopeeMap)) {
+    try { shopeeWriteMap_(ss, data.shopeeMap); }
+    catch (err) { Logger.log('shopeeSyncLinks_ map error (diabaikan): %s', err.message); }
+  }
+}
+
+function shopeeWriteMap_(ss, map) {
+  writeSheet(ss, SHOPEE_MAP_SHEET, map, SHOPEE_MAP_HEADERS, function(m) {
+    return [
+      String(m.listingKey || ''), String(m.itemName || ''), String(m.modelName || ''),
+      JSON.stringify(m.books || []), m.updatedAt || ''
+    ];
+  });
 }
 
 function shopeeWriteLinks_(ss, links) {

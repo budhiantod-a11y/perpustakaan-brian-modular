@@ -27,13 +27,17 @@
 
 var SYNC_GUARD_MAX_DROP = 5;
 
-// Tabel yang dijaga: nama sheet → nama field di payload app
+// Tabel yang dijaga: [nama sheet, field di payload app, opsional?]
+// Opsional = cuma dicek kalau app memang kirim field itu (app versi lama yang gak kirim
+// shopeeLinks/shopeeMap gak boleh bikin semua sync ditolak; sheet-nya juga gak ditulis).
 var SYNC_GUARD_TABLES = [
   ['books', 'books'],
   ['sales', 'sales'],
   ['restocks', 'restocks'],
   ['preorders', 'preorders'],
-  ['cashflows', 'cashflows']
+  ['cashflows', 'cashflows'],
+  ['shopee_links', 'shopeeLinks', true],
+  ['shopee_map', 'shopeeMap', true]
 ];
 
 // Return null kalau aman, atau pesan error kalau sync harus ditolak.
@@ -46,6 +50,7 @@ function syncGuard_(ss, data) {
 
     SYNC_GUARD_TABLES.forEach(function(t) {
       var sheetName = t[0], field = t[1];
+      if (t[2] && !Array.isArray(data[field])) return;
       var sheet = ss.getSheetByName(sheetName);
       var existing = sheet ? Math.max(sheet.getLastRow() - 1, 0) : 0;
       var incoming = Array.isArray(data[field]) ? data[field].length : 0;
