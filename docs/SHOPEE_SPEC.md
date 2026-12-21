@@ -119,6 +119,27 @@ Memori **listing → buku**. 1 baris per listing+variasi.
 - Dibaca oleh `shopeeLoad_` (yang sudah dipanggil `loadData`) → `data.shopee.map`.
 - Jadi **tidak ada perubahan `Code.gs`**: cukup `Shopee.gs` + deploy versi baru.
 
+### Status pesanan Shopee
+
+`shopee_orders` = salinan mentah **semua** pesanan (termasuk UNPAID / CANCELLED). Penyaringan terjadi di app.
+
+| Status | Arti | Di app |
+|---|---|---|
+| `UNPAID` | Belum dibayar | Tidak tampil, tidak bisa dicatat |
+| `READY_TO_SHIP` | Dibayar, siap dikemas | Bisa dicatat |
+| `PROCESSED` | Diproses / resi dibuat | Bisa dicatat |
+| `RETRY_SHIP` | Pengiriman diulang | Bisa dicatat |
+| `SHIPPED` | Dikirim | Bisa dicatat |
+| `TO_CONFIRM_RECEIVE` | Sampai, tunggu konfirmasi | Bisa dicatat |
+| `COMPLETED` | Selesai, net final | Bisa dicatat |
+| `IN_CANCEL` | Pembeli minta batal | Ditahan, tidak bisa dicatat |
+| `CANCELLED` | Batal | Tidak tampil |
+| `TO_RETURN` | Proses retur | Tidak bisa dicatat |
+
+Sudah dicatat lalu jadi `IN_CANCEL` / `CANCELLED` / `TO_RETURN` → **tidak** dihapus otomatis; muncul di **Perlu dicek** dengan tombol ke modal Retur existing. Status lain yang belum dikenal → tidak bisa dicatat, tampil di Perlu dicek.
+
+Cek manual di sheet: filter kolom Status dulu (buang UNPAID / CANCELLED / IN_CANCEL / TO_RETURN) sebelum menjumlahkan Total Penghasilan.
+
 ### Pemetaan pesanan → sale
 
 - 1 buku, qty 1 → sale **satuan**: `finalPrice = netIncome`, `qty = 1`
@@ -127,7 +148,8 @@ Memori **listing → buku**. 1 baris per listing+variasi.
   - reguler → `shopee`
   - instan / sameday → `shopee instan/sameday`
   - huruf kecil, tanpa No. Pesanan (hubungan sale ↔ pesanan disimpan di `shopee_links`)
-  - jenis ditentukan dari kolom **Jasa Kirim**; aturan persisnya (nama kurir mana = instan/sameday) ditetapkan setelah melihat nama kurir asli di sheet — lihat Pertanyaan terbuka
+  - jenis dari kolom **Jasa Kirim**: nama mengandung `instant` atau `sameday` (case-insensitive) → `shopee instan/sameday`; selain itu → `shopee`. Jasa Kirim kosong → `shopee` + tanda ⚠️ supaya dicek
+  - nama kurir yang ada di 30 hari pertama (21 Des 2026): reguler = SPX Standard, SPX Hemat, JNE Reguler; instan/sameday = SPX Sameday, SPX Instant, SPX Instant Prioritas, GrabExpress Sameday, GrabExpress Instant, Gosend Instant
 - Kolom kurir terpisah di `sales`: **tidak** ditambah (data lama cuma punya info ini di note; nama kurir persis tetap ada di `shopee_orders`)
 - `via` = `shopee`
 - `date` = default `shipTime`, kalau kosong tanggal hari ini; bisa diubah di modal
@@ -231,7 +253,7 @@ Setelah dicatat, sale muncul di **Penjualan** (tanggal = tanggal kirim, note `sh
 - **1. Listing belum dipetakan** — tempat kerja utama untuk backlog. Satu baris per `listingKey` yang punya pesanan belum dicatat, urut **jumlah pesanan terbanyak** (map 10 teratas biasanya sudah menutup sebagian besar pesanan). Tampil saran buku dari pencocokan judul.
 - **2. Pesanan per tanggal kirim** — dikelompokkan per tanggal, terlama dulu. Tiap pesanan: no. pesanan, pembeli, produk + status (✅ / ⚠️ belum dipetakan / ⚠️ stok kurang / ⚠️ net belum ada), net, HPP. Tombol **Catat** (lengkap) atau **Petakan** (belum).
 - **3. Perlu dicek** — sudah dicatat lalu batal/retur (→ modal Retur existing), atau `netFinal = TRUE` dan net final ≠ net dicatat (→ Edit Sale existing, atau abaikan).
-- **Siap dicatat** = status READY_TO_SHIP / PROCESSED / SHIPPED / TO_CONFIRM_RECEIVE / COMPLETED, belum ada di `shopee_links`, net sudah ada, semua baris terpetakan. UNPAID atau batal sebelum dicatat → tidak tampil.
+- **Siap dicatat** = status READY_TO_SHIP / PROCESSED / RETRY_SHIP / SHIPPED / TO_CONFIRM_RECEIVE / COMPLETED (lihat **Status pesanan Shopee**), belum ada di `shopee_links`, net sudah ada, semua baris terpetakan. UNPAID atau batal sebelum dicatat → tidak tampil.
 
 ### Modal "Petakan listing"
 
@@ -311,7 +333,7 @@ Aturan:
 
 ## Pertanyaan terbuka
 
-- **Aturan instan/sameday**: nama kurir di kolom Jasa Kirim mana yang dihitung instan/sameday? Tunggu backfill dengan kolom Jasa Kirim, lalu daftar nama uniknya dicek bareng owner
+- (Selesai 21 Des 2026) Aturan instan/sameday: lihat **Pemetaan pesanan → sale**
 
 Diputuskan 21 Des 2026 (owner: "you decide"): bagian 2 menampilkan **semua** pesanan belum dicatat dengan statusnya; riwayat cukup lewat **tab Penjualan** (tidak ada seksi Sudah dicatat di tab Shopee); tawaran **"Catat sekarang?"** setelah simpan mapping **dipakai**.
 - Kolom readable "Produk" (`Judul A ×1; Judul B ×2`) di `shopee_orders`: ditunda, owner bilang nanti
