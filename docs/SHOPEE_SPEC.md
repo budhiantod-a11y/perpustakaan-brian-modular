@@ -87,7 +87,7 @@ Judul kolom di sheet = istilah Seller Centre; kode pakai kunci internal (`SHOPEE
 
 Diverifikasi 21 Des 2026 dengan pesanan asli: Total Penghasilan dan Total Biaya Shopee cocok dengan Seller Centre. `credit_card_transaction_fee` / `buyer_transaction_fee` dibayar pembeli, tidak dihitung.
 
-Kolom dicocokkan lewat **judul** (baris 1), bukan posisi: urutan kolom boleh digeser, kolom buatan sendiri dipertahankan, kolom script yang belum ada ditambah di ujung. Judul lama (kunci internal, dari versi sebelumnya) dikenali dan diganti ke judul baru di tempat. Teks judul jangan diubah manual. Biaya jenis lain (mis. affiliate, kampanye) belum dihitung — cek nama field-nya dulu pakai `shopeeDebugEscrow`, baru tambah ke `SHOPEE_FEE_FIELDS`.
+Kolom dicocokkan lewat **judul** (baris 1), bukan posisi: urutan kolom boleh digeser, kolom buatan sendiri dipertahankan, kolom script yang belum ada ditambah di ujung. Judul lama (kunci internal, dari versi sebelumnya) dikenali dan diganti ke judul baru di tempat. Teks judul jangan diubah manual. Kolom uang (Total Dibayar Pembeli, Total Penghasilan, Total Biaya Shopee, 4 kolom biaya) ditulis sebagai **angka** format `#,##0` supaya bisa di-SUM; dibaca ulang lewat `getValues()` (bukan tampilan, karena locale Indonesia menampilkan 37.250). Kolom lain tetap teks (`@`): kolom waktu sengaja teks karena `rowToObj` memotong jam dari nilai Date. Biaya jenis lain (mis. affiliate, kampanye) belum dihitung — cek nama field-nya dulu pakai `shopeeDebugEscrow`, baru tambah ke `SHOPEE_FEE_FIELDS`.
 
 ### Sheet `shopee_links` (ditulis app lewat `syncData`)
 

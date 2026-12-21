@@ -67,6 +67,8 @@ var SHOPEE_FEE_FIELDS = {
   serviceFee:     'service_fee',
   transactionFee: 'seller_transaction_fee'
 };
+// Kolom uang: ditulis ke sheet sebagai ANGKA (bisa di-SUM), kolom lain sebagai teks
+var SHOPEE_MONEY_KEYS = ['buyerTotal', 'netIncome', 'shopeeFees'].concat(Object.keys(SHOPEE_FEE_FIELDS));
 var SHOPEE_LINK_HEADERS = ['orderSn', 'saleId', 'netRecorded', 'lines_json', 'recordedAt'];
 var SHOPEE_LOAD_DAYS = 180;   // pesanan lebih lama dari ini gak dikirim ke app (biar payload kecil)
 
@@ -428,7 +430,10 @@ function shopeeUpsertOrders_(rows) {
   var sh = ss.getSheetByName(SHOPEE_ORDERS_SHEET) || ss.insertSheet(SHOPEE_ORDERS_SHEET);
   var lastRow = sh.getLastRow();
   var lastCol = sh.getLastColumn();
-  var grid = lastRow >= 1 && lastCol >= 1 ? sh.getRange(1, 1, lastRow, lastCol).getDisplayValues() : [];
+  var full = lastRow >= 1 && lastCol >= 1 ? sh.getRange(1, 1, lastRow, lastCol) : null;
+  var grid = full ? full.getDisplayValues() : [];
+  // Kolom uang dibaca dari nilai asli (bukan tampilan): tampilan '37.250' bisa terbaca 37,25
+  var raw = full ? full.getValues() : [];
 
   // keys[c] = kunci internal kolom c (judul lama/baru dikenali; kolom buatan sendiri = teks judulnya)
   var keys = (grid[0] || []).map(function(h) { return shopeeColKey_(String(h).trim()); });
@@ -436,9 +441,12 @@ function shopeeUpsertOrders_(rows) {
   if (!recognized) { keys = []; grid = []; }   // sheet kosong / bukan format kita
   SHOPEE_ORDER_HEADERS.forEach(function(k) { if (keys.indexOf(k) === -1) keys.push(k); });
 
-  var data = grid.slice(1).map(function(r) {
-    var obj = {};
-    keys.forEach(function(k, c) { if (k && c < r.length) obj[k] = r[c]; });
+  var data = grid.slice(1).map(function(r, i) {
+    var obj = {}, rr = raw[i + 1] || [];
+    keys.forEach(function(k, c) {
+      if (!k || c >= r.length) return;
+      obj[k] = SHOPEE_MONEY_KEYS.indexOf(k) > -1 ? shopeeMoney_(rr[c]) : r[c];
+    });
     return obj;
   });
 
@@ -475,10 +483,19 @@ function shopeeUpsertOrders_(rows) {
 
   var W = keys.length;
   var all = [keys.map(shopeeColLabel_)].concat(data.map(function(r) {
-    return keys.map(function(k) { var v = r[k]; return v === null || v === undefined ? '' : String(v); });
+    return keys.map(function(k) {
+      var v = r[k];
+      if (SHOPEE_MONEY_KEYS.indexOf(k) > -1) return shopeeMoney_(v);
+      return v === null || v === undefined ? '' : String(v);
+    });
   }));
   var range = sh.getRange(1, 1, all.length, W);
-  range.setNumberFormat('@');
+  range.setNumberFormat('@');   // default teks: No. Pesanan, waktu, status aman dari auto-convert
+  if (all.length > 1) {
+    keys.forEach(function(k, c) {
+      if (SHOPEE_MONEY_KEYS.indexOf(k) > -1) sh.getRange(2, c + 1, all.length - 1, 1).setNumberFormat('#,##0');
+    });
+  }
   range.setValues(all);
   // Hapus sisa baris lama di bawah (mis. setelah dobel dibersihkan). Hanya kalau sheet tadi
   // memang terbaca sebagai format kita, supaya gak menghapus data yang gak kita kenal.
@@ -494,6 +511,14 @@ function shopeeUpsertOrders_(rows) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 function shopeeProps_() { return PropertiesService.getScriptProperties(); }
+
+// Nilai kolom uang → angka; kosong tetap kosong ('' = escrow belum ada). Teks angka lama ('37250') ikut jadi angka.
+function shopeeMoney_(v) {
+  if (v === null || v === undefined || v === '') return '';
+  if (typeof v === 'number') return v;
+  var n = Number(String(v).trim());
+  return isNaN(n) ? String(v) : n;
+}
 
 // Judul kolom di sheet → kunci internal. Kenal judul baru (Seller Centre) dan judul lama (= kunci).
 // Judul yang gak dikenal (kolom buatan sendiri) dikembalikan apa adanya.
