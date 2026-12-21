@@ -7,6 +7,7 @@ import { totalStock, fifoSim } from './fifo.js';
 import { getPoStatus, getPoTotal, getStatusLabel } from './preorder.js';
 import * as Laporan from './laporan.js';
 import * as LaporanKeuangan from './laporan-keuangan.js';
+import * as Shopee from './shopee.js';
 
 export function render() {
   // Preserve focus + cursor position across re-render (search inputs that trigger render on every keystroke)
@@ -856,6 +857,139 @@ export function render() {
             </tbody>
           </table>
       </div>`}`;
+  }
+
+  // ── SHOPEE (read-only) ─────────────────────────────────────────────────────
+  if (S.currentTab === 'shopee') {
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const dayLabel = d => d
+      ? new Date(d+'T00:00:00').toLocaleDateString('id-ID', { weekday:'long', day:'numeric', month:'short', year:'numeric' })
+      : 'Belum dikirim';
+    const sh = S.shopee;
+    const head = `
+      <div class="page-hdr">
+        <div><div class="page-title">Shopee</div><div class="page-sub">Pesanan Shopee → transaksi Penjualan · ${sh.loaded ? `data terakhir ditarik ${esc(Shopee.lastPulled(sh.orders) || '—')}` : 'data belum termuat'}</div></div>
+        <div class="period-bar" style="margin-bottom:0">
+          <label>Mulai dari</label>
+          <input type="date" value="${S.shopeeFrom}" onchange="setShopeeFrom(this.value)">
+        </div>
+      </div>`;
+
+    if (!sh.loaded) {
+      area.innerHTML = head + `
+        <div class="card" style="text-align:center;padding:48px 24px">
+          <div style="font-size:36px;margin-bottom:12px">🛒</div>
+          <div style="font-size:15px;font-weight:600;margin-bottom:6px">Data Shopee belum termuat</div>
+          <div style="font-size:13px;color:var(--text3)">Data Shopee hanya diambil dari Google Sheets saat app dibuka. Refresh app saat online.</div>
+        </div>`;
+      return;
+    }
+
+    const V = Shopee.buildView({ orders: sh.orders, links: sh.links, map: sh.map, books: S.books, sales: S.sales, from: S.shopeeFrom });
+    const stateBadge = p => {
+      if (p.state === 'ready')       return '<span class="badge badge-green">✅ Siap dicatat</span>';
+      if (p.state === 'unmapped')    return '<span class="badge badge-amber">⚠️ Belum dipetakan</span>';
+      if (p.state === 'nonet')       return '<span class="badge badge-amber">⚠️ Net belum ada</span>';
+      if (p.state === 'held')        return `<span class="badge badge-gray">⏸ Ditahan (${esc(p.o.status)})</span>`;
+      if (p.state === 'missingbook') return '<span class="badge badge-red">⚠️ Buku di mapping tidak ditemukan</span>';
+      if (p.state === 'short')       return p.shortages.map(s => `<span class="badge badge-red">⚠️ Stok kurang: ${esc(s.title)} kurang ${s.short}</span>`).join(' ');
+      return '';
+    };
+    const lineText = l => `${l.mapped ? '✅' : '⚠️'} ${esc(l.itemName)}${l.modelName ? ` <span style="color:var(--text3)">· ${esc(l.modelName)}</span>` : ''} ×${l.qty}`;
+    const reasonText = { batal: 'Batal / retur setelah dicatat → cek Retur', selisih: 'Net final beda dengan yang dicatat', status: 'Status belum dikenal' };
+
+    area.innerHTML = head + `
+      ${V.manualSince ? `<div class="alert-bar"><span>⚠ Ada <strong>${V.manualSince} transaksi Penjualan</strong> dengan catatan "shopee" sejak ${S.shopeeFrom}. Pastikan pesanan itu tidak dicatat dua kali — atau geser tanggal "Mulai dari".</span></div>` : ''}
+
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="stat-icon" style="background:#ffedd5">🧾</div>
+          <div class="stat-label">Belum dicatat</div>
+          <div class="stat-value">${V.summary.unrecorded}</div>
+          <div class="stat-sub">Net ${fmt(V.summary.unrecordedNet)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon" style="background:#dcfce7">✅</div>
+          <div class="stat-label">Siap dicatat</div>
+          <div class="stat-value" style="color:var(--green)">${V.summary.ready}</div>
+          <div class="stat-sub">Net ${fmt(V.summary.readyNet)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon" style="background:#fef3c7">🔗</div>
+          <div class="stat-label">Listing belum dipetakan</div>
+          <div class="stat-value" style="color:var(--amber)">${V.summary.unmappedListings}</div>
+          <div class="stat-sub">Petakan sekali, berlaku semua tanggal</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon" style="background:#fee2e2">🔍</div>
+          <div class="stat-label">Perlu dicek</div>
+          <div class="stat-value" style="color:var(--red)">${V.summary.needCheck}</div>
+          <div class="stat-sub">Batal / selisih setelah dicatat</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">1. Listing belum dipetakan <span style="color:var(--text3);font-weight:400">· urut jumlah pesanan terbanyak</span></div>
+        ${V.unmapped.length === 0 ? '<div style="color:var(--text3);font-size:13px">Semua listing sudah dipetakan 🎉</div>' : `
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Listing Shopee</th><th>Pesanan</th><th>Qty</th><th>Saran buku</th></tr></thead>
+            <tbody>
+              ${V.unmapped.map(u => `
+                <tr>
+                  <td style="font-weight:600">${esc(u.itemName)}${u.modelName ? `<div style="font-weight:400;color:var(--text3);font-size:12px">${esc(u.modelName)}</div>` : ''}</td>
+                  <td>${u.orderCount}</td>
+                  <td>${u.qty}</td>
+                  <td style="font-size:12px;color:var(--text2)">${u.suggestions.length ? u.suggestions.map(b => esc(b.title)).join('<br>') : '<span style="color:var(--text3)">—</span>'}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>`}
+      </div>
+
+      <div class="card">
+        <div class="card-title">2. Pesanan per tanggal kirim <span style="color:var(--text3);font-weight:400">· terlama dulu</span></div>
+        ${V.groups.length === 0 ? '<div style="color:var(--text3);font-size:13px">Tidak ada pesanan yang belum dicatat</div>' : `
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>No. Pesanan</th><th>Produk</th><th>Kurir → catatan</th><th>Net</th><th>HPP</th><th>Status</th></tr></thead>
+              <tbody>
+                ${V.groups.map(g => `
+                <tr><td colspan="6" style="background:var(--bg);font-weight:600;font-size:13px">${dayLabel(g.date)} <span style="color:var(--text3);font-weight:400">· ${g.items.length} pesanan</span></td></tr>
+                ${g.items.map(p => `
+                  <tr>
+                    <td style="white-space:nowrap">${esc(p.o.orderSn)}<div style="color:var(--text3);font-size:12px">${esc(p.o.buyer)}</div></td>
+                    <td style="font-size:12px">${p.lines.map(lineText).join('<br>')}</td>
+                    <td style="font-size:12px">${esc(p.o.shippingCarrier) || '<span class="badge badge-amber">⚠️ kurir kosong</span>'}<div style="color:var(--text3)">${esc(p.note)}</div></td>
+                    <td style="white-space:nowrap">${p.o.netIncome === null ? '—' : fmt(p.o.netIncome)}${p.o.netIncome !== null && !p.o.netFinal ? '<div style="color:var(--text3);font-size:11px">estimasi</div>' : ''}</td>
+                    <td style="white-space:nowrap">${p.state === 'ready' ? fmt(p.hpp) : '—'}</td>
+                    <td>${stateBadge(p)}</td>
+                  </tr>`).join('')}`).join('')}
+              </tbody>
+            </table>
+          </div>`}
+      </div>
+
+      <div class="card">
+        <div class="card-title">3. Perlu dicek</div>
+        ${V.needCheck.length === 0 ? '<div style="color:var(--text3);font-size:13px">Tidak ada</div>' : `
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>No. Pesanan</th><th>Status</th><th>Masalah</th><th>Net sekarang</th><th>Net dicatat</th></tr></thead>
+            <tbody>
+              ${V.needCheck.map(c => `
+                <tr>
+                  <td>${esc(c.o.orderSn)}</td>
+                  <td><span class="badge badge-gray">${esc(c.o.status)}</span></td>
+                  <td>${reasonText[c.reason] || c.reason}</td>
+                  <td>${c.o.netIncome === null ? '—' : fmt(c.o.netIncome)}</td>
+                  <td>${c.link ? fmt(c.link.netRecorded) : '—'}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>`}
+      </div>`;
+    return;
   }
 
   // ── LAPORAN ────────────────────────────────────────────────────────────────

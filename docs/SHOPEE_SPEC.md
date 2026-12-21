@@ -322,7 +322,7 @@ Aturan:
 1. ✅ `GAS-Shopee` + hook `doGet` / `loadData` / `syncData` → diuji di sheet salinan, lalu live (Version 17)
 2. ✅ Go Live, backfill 30 hari di sheet asli
 3. ✅ (kode, 22 Des 2026) GAS: sheet `shopee_map` (baca di `shopeeLoad_`, tulis di `shopeeSyncLinks_`) + `shopee_links`/`shopee_map` masuk pengaman sebagai tabel opsional. **Belum dipasang** — dipasang + deploy bareng rilis tab Shopee (langkah 6), karena sebelum itu app belum mengirim `shopeeMap`
-4. Tab Shopee read-only (daftar per tanggal kirim + net + status ✅/⚠️)
+4. ✅ (kode, 22 Des 2026) Tab Shopee read-only (daftar per tanggal kirim + net + status ✅/⚠️). `js/shopee.js` = logic tanpa DOM, render di `render.js`. Data Shopee **tidak** disimpan ke localStorage dan **tidak** ikut `syncToSheets`. Tambahan: input **Mulai dari** (default 2026-11-29 — buffer 2 hari sebelum Desember, preferensi per perangkat) — pesanan dikirim sebelum tanggal ini dianggap sudah diinput manual; peringatan kalau ada sale `shopee` manual sejak tanggal itu (risiko dobel catat)
 5. Modal mapping + saran judul + simpan ke `shopee_map`
 6. Catat satu pesanan → sale + `shopee_links` (gabung buku sama, cek stok)
 7. "Catat semua yang lengkap" (urut tanggal kirim, lewati stok kurang)

@@ -48,7 +48,7 @@ function goTab(tab, btn) {
   document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
   else {
-    const tabs = ['dashboard','stok','scanner','penjualan','restock','laporan','preorder','cashflow','laporan-keuangan'];
+    const tabs = ['dashboard','stok','scanner','penjualan','shopee','restock','laporan','preorder','cashflow','laporan-keuangan'];
     document.querySelectorAll('.nav-tab')[tabs.indexOf(tab)]?.classList.add('active');
   }
   S.set.stokSearch(''); S.set.stokPub(''); S.set.stokCat('');
@@ -97,6 +97,9 @@ Object.assign(window, {
   // Period changes (used in dashboard/laporan date inputs)
   setPeriodFrom(v) { S.period.from = v; S.save(); render(); },
   setPeriodTo(v)   { S.period.to = v;   S.save(); render(); },
+
+  // Tab Shopee: tanggal mulai (preferensi per perangkat, tidak memicu sync)
+  setShopeeFrom(v) { S.setShopeeFrom(v); render(); },
 
   // Cashflow card expand toggles
   toggleCashflowExpand(which) {

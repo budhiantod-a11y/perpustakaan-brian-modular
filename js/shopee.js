@@ -1,0 +1,157 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// shopee.js — Logic tab Shopee (pesanan Shopee → sale). Spec: docs/SHOPEE_SPEC.md
+// Tanpa DOM (render ada di render.js). Tahap sekarang: read-only, tidak mengubah data.
+// ═══════════════════════════════════════════════════════════════════════════
+import { totalStock, fifoSim } from './fifo.js';
+
+// Status Shopee → perlakuan di app (tabel "Status pesanan Shopee" di spec)
+export const RECORDABLE = ['READY_TO_SHIP', 'PROCESSED', 'RETRY_SHIP', 'SHIPPED', 'TO_CONFIRM_RECEIVE', 'COMPLETED'];
+const HIDDEN = ['UNPAID', 'CANCELLED'];
+const HELD   = ['IN_CANCEL', 'TO_RETURN'];
+
+export const listingKey = l => `${l.itemId}_${l.modelId || 0}`;
+
+// Konvensi catatan owner: reguler → "shopee", instan/sameday → "shopee instan/sameday"
+export const noteFor = carrier => /instant|sameday/i.test(carrier || '') ? 'shopee instan/sameday' : 'shopee';
+
+export const dateOf = o => (o.shipTime || '').slice(0, 10);
+
+export const lastPulled = orders => orders.reduce((m, o) => o.pulledAt > m ? o.pulledAt : m, '');
+
+const sameId = (a, b) => String(a) === String(b);
+const findBook = (books, id) => books.find(b => sameId(b.id, id));
+
+// ── Saran buku dari nama listing (bukan otomatis; owner yang memutuskan) ─────
+const STOPWORDS = new Set(['buku', 'anak', 'paket', 'original', 'ori', 'dan', 'untuk', 'yang', 'dengan', 'isi', 'pcs', 'murah', 'import', 'impor']);
+const words = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ')
+  .filter(w => w.length >= 2 && !STOPWORDS.has(w));
+
+export function suggestBooks(listingName, books, n = 3) {
+  const want = new Set(words(listingName));
+  if (!want.size) return [];
+  return books
+    .map(b => {
+      const bw = new Set(words(b.title));
+      let score = 0;
+      bw.forEach(w => { if (want.has(w)) score++; });
+      return { book: b, score, extra: bw.size - score };
+    })
+    .filter(x => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.extra - b.extra)
+    .slice(0, n)
+    .map(x => x.book);
+}
+
+// ── Satu pesanan → buku yang akan dipotong (mapping × qty, buku sama digabung) ──
+function resolveLines(o, mapByKey) {
+  const merged = new Map();
+  const lines = o.lines.map(l => {
+    const m = mapByKey.get(listingKey(l));
+    if (m) m.books.forEach(b => {
+      const k = String(b.bookId);
+      merged.set(k, { bookId: b.bookId, qty: (merged.get(k)?.qty || 0) + b.qty * l.qty });
+    });
+    return { ...l, key: listingKey(l), mapped: m ? m.books : null };
+  });
+  return { lines, books: [...merged.values()] };
+}
+
+// ── View lengkap tab Shopee ──────────────────────────────────────────────────
+// Stok disimulasikan urut tanggal kirim terlama dulu (pesanan terbaru yang gak kebagian),
+// pakai salinan batch — data asli tidak disentuh.
+export function buildView({ orders, links, map, books, sales, from }) {
+  const linkBySn = new Map(links.map(l => [l.orderSn, l]));
+  const mapByKey = new Map(map.map(m => [m.listingKey, m]));
+
+  const needCheck = [];
+  const pending = [];
+  for (const o of orders) {
+    const link = linkBySn.get(o.orderSn);
+    if (link) {
+      if (HELD.includes(o.status) || o.status === 'CANCELLED') needCheck.push({ o, link, reason: 'batal' });
+      else if (!RECORDABLE.includes(o.status)) needCheck.push({ o, link, reason: 'status' });
+      else if (o.netFinal && o.netIncome !== null && o.netIncome !== link.netRecorded) needCheck.push({ o, link, reason: 'selisih' });
+      continue;
+    }
+    if (HIDDEN.includes(o.status)) continue;
+    const d = dateOf(o) || (o.createTime || '').slice(0, 10);
+    if (d && d < from) continue;
+    if (!RECORDABLE.includes(o.status) && !HELD.includes(o.status)) { needCheck.push({ o, link: null, reason: 'status' }); continue; }
+    pending.push({ o, ...resolveLines(o, mapByKey) });
+  }
+
+  // Urut: tanggal kirim terlama dulu; yang belum dikirim paling akhir
+  const sortKey = p => (dateOf(p.o) || '9999') + ' ' + (p.o.shipTime || p.o.createTime);
+  pending.sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+
+  // Simulasi stok di salinan batch
+  const sim = new Map();
+  const simBook = b => {
+    if (!sim.has(String(b.id))) sim.set(String(b.id), { ...b, batches: b.batches.map(bt => ({ ...bt })) });
+    return sim.get(String(b.id));
+  };
+
+  for (const p of pending) {
+    p.note = noteFor(p.o.shippingCarrier);
+    p.hpp = 0; p.shortages = []; p.missing = [];
+    if (HELD.includes(p.o.status)) { p.state = 'held'; continue; }
+    if (p.lines.some(l => !l.mapped)) { p.state = 'unmapped'; continue; }
+    if (p.o.netIncome === null) { p.state = 'nonet'; continue; }
+    for (const it of p.books) {
+      const b = findBook(books, it.bookId);
+      if (!b) { p.missing.push(it.bookId); continue; }
+      const have = totalStock(simBook(b));
+      if (have < it.qty) p.shortages.push({ bookId: b.id, title: b.title, need: it.qty, have, short: it.qty - have });
+    }
+    if (p.missing.length) { p.state = 'missingbook'; continue; }
+    if (p.shortages.length) { p.state = 'short'; continue; }
+    for (const it of p.books) {
+      const sb = simBook(findBook(books, it.bookId));
+      const r = fifoSim(sb, it.qty);
+      p.hpp += r.cogs;
+      r.details.forEach(dt => { sb.batches.find(bt => sameId(bt.id, dt.batchId)).remaining -= dt.qty; });
+    }
+    p.state = 'ready';
+  }
+
+  // Listing belum dipetakan (dari pesanan yang belum dicatat, bukan yang ditahan)
+  const unmappedByKey = new Map();
+  for (const p of pending) {
+    if (p.state === 'held') continue;
+    for (const l of p.lines) {
+      if (l.mapped) continue;
+      const u = unmappedByKey.get(l.key) || { key: l.key, itemName: l.itemName, modelName: l.modelName, orderSns: new Set(), qty: 0 };
+      u.orderSns.add(p.o.orderSn); u.qty += l.qty;
+      unmappedByKey.set(l.key, u);
+    }
+  }
+  const unmapped = [...unmappedByKey.values()]
+    .map(u => ({ key: u.key, itemName: u.itemName, modelName: u.modelName, orderCount: u.orderSns.size, qty: u.qty,
+                 suggestions: suggestBooks(u.itemName + ' ' + u.modelName, books) }))
+    .sort((a, b) => b.orderCount - a.orderCount || a.itemName.localeCompare(b.itemName));
+
+  // Kelompok per tanggal kirim
+  const groups = [];
+  for (const p of pending) {
+    const d = dateOf(p.o);
+    let g = groups[groups.length - 1];
+    if (!g || g.date !== d) { g = { date: d, items: [] }; groups.push(g); }
+    g.items.push(p);
+  }
+
+  // Sale shopee manual sejak tanggal mulai → risiko dobel catat
+  const linkedSaleIds = new Set(links.map(l => String(l.saleId)));
+  const manualSince = sales.filter(s => /shopee/i.test(s.note || '') && s.date >= from && !linkedSaleIds.has(String(s.id))).length;
+
+  return {
+    summary: {
+      unrecorded: pending.length,
+      unrecordedNet: pending.reduce((s, p) => s + (p.o.netIncome || 0), 0),
+      ready: pending.filter(p => p.state === 'ready').length,
+      readyNet: pending.filter(p => p.state === 'ready').reduce((s, p) => s + p.o.netIncome, 0),
+      unmappedListings: unmapped.length,
+      needCheck: needCheck.length,
+    },
+    unmapped, groups, needCheck, manualSince,
+  };
+}

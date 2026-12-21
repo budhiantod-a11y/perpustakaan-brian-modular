@@ -11,6 +11,17 @@ export let drafts = [];
 export let laporanSettings = {};
 // Rekonsiliasi bulanan — array of { bulan, shopee_in_transit, buku_in_transit, note, created_at }
 export let rekonsiliasi = [];
+// Data Shopee dari loadData (sheet shopee_orders / shopee_links / shopee_map).
+// Read-only untuk sekarang: TIDAK disimpan ke localStorage dan TIDAK ikut syncToSheets.
+export let shopee = { loaded: false, orders: [], links: [], map: [], connected: false, lastResult: null };
+// Tanggal mulai tab Shopee: pesanan dikirim sebelum tanggal ini dianggap sudah diinput manual.
+// Preferensi per perangkat (localStorage), bukan data.
+const SHOPEE_FROM_KEY = 'perpbrian_shopee_from';
+export let shopeeFrom = localStorage.getItem(SHOPEE_FROM_KEY) || '2026-11-29';
+export function setShopeeFrom(v) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return;
+  shopeeFrom = v; localStorage.setItem(SHOPEE_FROM_KEY, v);
+}
 function localDate() {
   const d = new Date();
   return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
@@ -54,6 +65,50 @@ export const set = {
   manualCartItems(v){ manualCartItems=v; },
   cashflowExpandIn(v){ cashflowExpandIn=v; }, cashflowExpandOut(v){ cashflowExpandOut=v; },
 };
+
+// ── Sanitize data Shopee (Sheets bisa ubah tipe: angka jadi string, waktu jadi Date) ──
+const shopeeTime = v => {
+  if (!v) return '';
+  const s = String(v);
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 16);
+  const d = new Date(s);
+  if (isNaN(d)) return '';
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
+};
+const toArr = v => Array.isArray(v) ? v : [];
+function sanitizeShopee(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const numOr0 = v => Number(v) || 0;
+  const orders = toArr(r.orders).map(o => ({
+    orderSn:  String(o.orderSn || ''),
+    status:   String(o.status || ''),
+    buyer:    String(o.buyer || ''),
+    // GAS versi lama belum kenal judul "Jasa Kirim" → field-nya masih bernama judul kolom
+    shippingCarrier: String(o.shippingCarrier || o['Jasa Kirim'] || ''),
+    lines: toArr(o.lines).map(l => ({
+      itemId: String(l.itemId ?? ''), modelId: String(l.modelId || 0),
+      itemName: String(l.itemName || ''), modelName: String(l.modelName || ''),
+      qty: numOr0(l.qty), price: numOr0(l.price),
+    })),
+    buyerTotal: numOr0(o.buyerTotal),
+    netIncome:  o.netIncome === null || o.netIncome === undefined || o.netIncome === '' ? null : numOr0(o.netIncome),
+    netFinal:   o.netFinal === true || o.netFinal === 'TRUE' || o.netFinal === 'true',
+    shopeeFees: numOr0(o.shopeeFees),
+    createTime: shopeeTime(o.createTime), payTime: shopeeTime(o.payTime),
+    shipTime:   shopeeTime(o.shipTime),   updateTime: shopeeTime(o.updateTime),
+    pulledAt:   shopeeTime(o.pulledAt),
+  })).filter(o => o.orderSn);
+  const links = toArr(r.links).map(l => ({
+    ...l, orderSn: String(l.orderSn || ''), netRecorded: numOr0(l.netRecorded), lines: toArr(l.lines),
+  })).filter(l => l.orderSn);
+  const map = toArr(r.map).map(m => ({
+    listingKey: String(m.listingKey || ''), itemName: String(m.itemName || ''), modelName: String(m.modelName || ''),
+    books: toArr(m.books).map(b => ({ bookId: Number(b.bookId) || b.bookId, qty: numOr0(b.qty) })).filter(b => b.qty > 0),
+    updatedAt: String(m.updatedAt || ''),
+  })).filter(m => m.listingKey);
+  return { loaded: !!raw, orders, links, map, connected: r.connected === true, lastResult: r.lastResult || null };
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // LocalStorage
@@ -363,6 +418,12 @@ export async function fetchFromSheetsOnBoot() {
 
       // Sanitize rekonsiliasi
       const sheetRekonsiliasi = (json.data.rekonsiliasi||[]).map(sanitizeRekonsiliasi);
+
+      // Shopee: independen dari data lain, tidak pernah ditulis balik dari sini.
+      // Dibungkus try: data Shopee yang aneh TIDAK boleh menggagalkan boot (boot gagal =
+      // app pakai data lokal lama, dan save berikutnya bisa menimpa Sheets).
+      try { shopee = sanitizeShopee(json.data.shopee); }
+      catch (e) { console.warn('[shopee] data tidak bisa dibaca, tab Shopee dikosongkan', e); shopee = { ...shopee, loaded: false }; }
 
       // Only overwrite if Sheets has data (prevent empty Sheets from wiping local data)
       if (sheetBooks.length > 0 || sheetSales.length > 0) {
