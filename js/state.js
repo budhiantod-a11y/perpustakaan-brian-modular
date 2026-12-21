@@ -12,8 +12,9 @@ export let laporanSettings = {};
 // Rekonsiliasi bulanan — array of { bulan, shopee_in_transit, buku_in_transit, note, created_at }
 export let rekonsiliasi = [];
 // Data Shopee dari loadData (sheet shopee_orders / shopee_links / shopee_map).
-// Read-only untuk sekarang: TIDAK disimpan ke localStorage dan TIDAK ikut syncToSheets.
-export let shopee = { loaded: false, orders: [], links: [], map: [], connected: false, lastResult: null };
+// TIDAK disimpan ke localStorage. Yang ikut syncToSheets hanya `map` (sheet shopee_map),
+// dan hanya kalau mapLoaded — lihat syncPayload().
+export let shopee = { loaded: false, mapLoaded: false, orders: [], links: [], map: [], connected: false, lastResult: null };
 // Tanggal mulai tab Shopee: pesanan dikirim sebelum tanggal ini dianggap sudah diinput manual.
 // Preferensi per perangkat (localStorage), bukan data.
 const SHOPEE_FROM_KEY = 'perpbrian_shopee_from';
@@ -42,6 +43,8 @@ export let bulkSalesRows = [], bulkSalesDone = false, showBulkSalesPanel = false
 export let bundleItems = [], bundlePrice = 0, bundleNote = '';
 export let manualCartItems = [];
 export let cashflowExpandIn = false, cashflowExpandOut = false;
+// Modal "Petakan listing" Shopee: { key, itemName, modelName, books:[{bookId, qty}], isEdit }
+export let shopeeMapDraft = null;
 
 // ── Setters (needed because only declaring module can reassign) ──────────────
 export const set = {
@@ -64,6 +67,7 @@ export const set = {
   bundleItems(v){ bundleItems=v; }, bundlePrice(v){ bundlePrice=v; }, bundleNote(v){ bundleNote=v; },
   manualCartItems(v){ manualCartItems=v; },
   cashflowExpandIn(v){ cashflowExpandIn=v; }, cashflowExpandOut(v){ cashflowExpandOut=v; },
+  shopeeMapDraft(v){ shopeeMapDraft=v; },
 };
 
 // ── Sanitize data Shopee (Sheets bisa ubah tipe: angka jadi string, waktu jadi Date) ──
@@ -107,7 +111,14 @@ function sanitizeShopee(raw) {
     books: toArr(m.books).map(b => ({ bookId: Number(b.bookId) || b.bookId, qty: numOr0(b.qty) })).filter(b => b.qty > 0),
     updatedAt: String(m.updatedAt || ''),
   })).filter(m => m.listingKey);
-  return { loaded: !!raw, orders, links, map, connected: r.connected === true, lastResult: r.lastResult || null };
+  const ok = !!raw && !r.error;
+  return {
+    loaded: ok,
+    // GAS lama (belum kenal shopee_map) / shopeeLoad_ error → mapLoaded false → map TIDAK dikirim balik,
+    // supaya array kosong gak pernah menimpa sheet shopee_map
+    mapLoaded: ok && Array.isArray(r.map),
+    orders, links, map, connected: r.connected === true, lastResult: r.lastResult || null,
+  };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -265,6 +276,13 @@ function scheduleSync() {
   syncTimer = setTimeout(() => syncToSheets(), 1500);
 }
 
+// Payload sync. shopeeMap hanya ikut kalau mapping dari Sheets sudah termuat di sesi ini.
+function syncPayload() {
+  const d = { books, sales, restocks, preorders, cashflows, drafts, laporanSettings, rekonsiliasi };
+  if (shopee.mapLoaded) d.shopeeMap = shopee.map;
+  return d;
+}
+
 export async function syncToSheets(showFeedback=false) {
   if (!gsUrl) return;
   if (bootFetching) return;  // Phase 2: never sync during boot fetch
@@ -272,7 +290,7 @@ export async function syncToSheets(showFeedback=false) {
   updateSyncUI('syncing');
   try {
     const res = await fetch(gsUrl, { method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
-      body: JSON.stringify({ action:'sync', data:{ books, sales, restocks, preorders, cashflows, drafts, laporanSettings, rekonsiliasi } }), redirect:'follow' });
+      body: JSON.stringify({ action:'sync', data: syncPayload() }), redirect:'follow' });
     const json = JSON.parse(await res.text());
     if (json.ok) { updateSyncUI('connected'); if(showFeedback) console.log('Sync OK'); return; }
     // Ditolak pengaman: Sheet aman, jangan coba ulang lewat GET
@@ -280,7 +298,7 @@ export async function syncToSheets(showFeedback=false) {
     throw new Error(json.error);
   } catch(err) {
     try {
-      const enc = encodeURIComponent(JSON.stringify({ books, sales, restocks, preorders, cashflows, drafts, laporanSettings, rekonsiliasi }));
+      const enc = encodeURIComponent(JSON.stringify(syncPayload()));
       const json2 = await (await fetch(`${gsUrl}?action=sync&payload=${enc}`, {redirect:'follow'})).json();
       if (json2.ok) { updateSyncUI('connected'); return; }
       if (isGuardReject(json2)) { console.warn(json2.error); updateSyncUI('rejected', json2.error); return; }
@@ -423,7 +441,7 @@ export async function fetchFromSheetsOnBoot() {
       // Dibungkus try: data Shopee yang aneh TIDAK boleh menggagalkan boot (boot gagal =
       // app pakai data lokal lama, dan save berikutnya bisa menimpa Sheets).
       try { shopee = sanitizeShopee(json.data.shopee); }
-      catch (e) { console.warn('[shopee] data tidak bisa dibaca, tab Shopee dikosongkan', e); shopee = { ...shopee, loaded: false }; }
+      catch (e) { console.warn('[shopee] data tidak bisa dibaca, tab Shopee dikosongkan', e); shopee = { ...shopee, loaded: false, mapLoaded: false }; }
 
       // Only overwrite if Sheets has data (prevent empty Sheets from wiping local data)
       if (sheetBooks.length > 0 || sheetSales.length > 0) {

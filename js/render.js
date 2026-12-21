@@ -859,7 +859,7 @@ export function render() {
       </div>`}`;
   }
 
-  // ── SHOPEE (read-only) ─────────────────────────────────────────────────────
+  // ── SHOPEE ─────────────────────────────────────────────────────────────────
   if (S.currentTab === 'shopee') {
     const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const dayLabel = d => d
@@ -895,7 +895,12 @@ export function render() {
       if (p.state === 'short')       return p.shortages.map(s => `<span class="badge badge-red">⚠️ Stok kurang: ${esc(s.title)} kurang ${s.short}</span>`).join(' ');
       return '';
     };
-    const lineText = l => `${l.mapped ? '✅' : '⚠️'} ${esc(l.itemName)}${l.modelName ? ` <span style="color:var(--text3)">· ${esc(l.modelName)}</span>` : ''} ×${l.qty}`;
+    const bookTitle = id => S.books.find(b => String(b.id) === String(id))?.title || `#${id}`;
+    const mapLink = (key, label) => `<a href="javascript:void(0)" style="color:var(--accent);font-weight:600;white-space:nowrap" onclick='openShopeeMap(${JSON.stringify(key)})'>${label}</a>`;
+    const lineText = l => `${l.mapped ? '✅' : '⚠️'} ${esc(l.itemName)}${l.modelName ? ` <span style="color:var(--text3)">· ${esc(l.modelName)}</span>` : ''} ×${l.qty}
+      ${l.mapped
+        ? `<div style="color:var(--text3);padding-left:20px">→ ${l.mapped.map(b => `${esc(bookTitle(b.bookId))} ×${b.qty}`).join(' + ')} · ${mapLink(l.key, 'ubah')}</div>`
+        : ` · ${mapLink(l.key, 'petakan')}`}`;
     const reasonText = { batal: 'Batal / retur setelah dicatat → cek Retur', selisih: 'Net final beda dengan yang dicatat', status: 'Status belum dikenal' };
 
     area.innerHTML = head + `
@@ -933,7 +938,7 @@ export function render() {
         ${V.unmapped.length === 0 ? '<div style="color:var(--text3);font-size:13px">Semua listing sudah dipetakan 🎉</div>' : `
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Listing Shopee</th><th>Pesanan</th><th>Qty</th><th>Saran buku</th></tr></thead>
+            <thead><tr><th>Listing Shopee</th><th>Pesanan</th><th>Qty</th><th>Saran buku</th><th></th></tr></thead>
             <tbody>
               ${V.unmapped.map(u => `
                 <tr>
@@ -941,6 +946,7 @@ export function render() {
                   <td>${u.orderCount}</td>
                   <td>${u.qty}</td>
                   <td style="font-size:12px;color:var(--text2)">${u.suggestions.length ? u.suggestions.map(b => esc(b.title)).join('<br>') : '<span style="color:var(--text3)">—</span>'}</td>
+                  <td><button class="btn btn-primary btn-sm" onclick='openShopeeMap(${JSON.stringify(u.key)})'>Petakan</button></td>
                 </tr>`).join('')}
             </tbody>
           </table>

@@ -19,6 +19,7 @@ import * as Preorder from './preorder.js';
 import * as Cashflow from './cashflow.js';
 import * as Laporan  from './laporan.js';
 import * as LaporanKeuangan from './laporan-keuangan.js';
+import * as ShopeeUI from './shopee-ui.js';
 
 // ── Initialize modules with render callback ──────────────────────────────────
 Books.init(render);
@@ -29,6 +30,7 @@ Sync.init(render);
 Preorder.init(render);
 Cashflow.init(render);
 LaporanKeuangan.init(render);
+ShopeeUI.init(render);
 
 // ── Expose S to window for debug/migration access ──
 window._S = S;
@@ -100,6 +102,14 @@ Object.assign(window, {
 
   // Tab Shopee: tanggal mulai (preferensi per perangkat, tidak memicu sync)
   setShopeeFrom(v) { S.setShopeeFrom(v); render(); },
+  openShopeeMap:   ShopeeUI.openShopeeMap,
+  closeShopeeMap:  ShopeeUI.closeShopeeMap,
+  shopeeMapSearch: ShopeeUI.shopeeMapSearch,
+  shopeeMapAdd:    ShopeeUI.shopeeMapAdd,
+  shopeeMapQty:    ShopeeUI.shopeeMapQty,
+  shopeeMapRemove: ShopeeUI.shopeeMapRemove,
+  shopeeMapSave:   ShopeeUI.shopeeMapSave,
+  shopeeMapDelete: ShopeeUI.shopeeMapDelete,
 
   // Cashflow card expand toggles
   toggleCashflowExpand(which) {

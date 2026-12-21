@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // shopee.js — Logic tab Shopee (pesanan Shopee → sale). Spec: docs/SHOPEE_SPEC.md
-// Tanpa DOM (render ada di render.js). Tahap sekarang: read-only, tidak mengubah data.
+// Tanpa DOM (tab di render.js, modal di shopee-ui.js). Fungsi di sini tidak mengubah state.
 // ═══════════════════════════════════════════════════════════════════════════
 import { totalStock, fifoSim } from './fifo.js';
 
@@ -26,15 +26,20 @@ const STOPWORDS = new Set(['buku', 'anak', 'paket', 'original', 'ori', 'dan', 'u
 const words = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ')
   .filter(w => w.length >= 2 && !STOPWORDS.has(w));
 
-export function suggestBooks(listingName, books, n = 3) {
-  const want = new Set(words(listingName));
-  if (!want.size) return [];
+// Kata dari nama variasi berbobot 3: variasi yang menentukan buku mana
+// (mis. listing "Touch and Feel" variasi "Hewan Peliharaan").
+export function suggestBooks(itemName, modelName, books, n = 3) {
+  const itemW = new Set(words(itemName)), modelW = new Set(words(modelName));
+  if (!itemW.size && !modelW.size) return [];
   return books
     .map(b => {
       const bw = new Set(words(b.title));
-      let score = 0;
-      bw.forEach(w => { if (want.has(w)) score++; });
-      return { book: b, score, extra: bw.size - score };
+      let score = 0, hit = 0;
+      bw.forEach(w => {
+        if (modelW.has(w)) { score += 3; hit++; }
+        else if (itemW.has(w)) { score += 1; hit++; }
+      });
+      return { book: b, score, extra: bw.size - hit };
     })
     .filter(x => x.score > 0)
     .sort((a, b) => b.score - a.score || a.extra - b.extra)
@@ -127,7 +132,7 @@ export function buildView({ orders, links, map, books, sales, from }) {
   }
   const unmapped = [...unmappedByKey.values()]
     .map(u => ({ key: u.key, itemName: u.itemName, modelName: u.modelName, orderCount: u.orderSns.size, qty: u.qty,
-                 suggestions: suggestBooks(u.itemName + ' ' + u.modelName, books) }))
+                 suggestions: suggestBooks(u.itemName, u.modelName, books) }))
     .sort((a, b) => b.orderCount - a.orderCount || a.itemName.localeCompare(b.itemName));
 
   // Kelompok per tanggal kirim
@@ -143,7 +148,15 @@ export function buildView({ orders, links, map, books, sales, from }) {
   const linkedSaleIds = new Set(links.map(l => String(l.saleId)));
   const manualSince = sales.filter(s => /shopee/i.test(s.note || '') && s.date >= from && !linkedSaleIds.has(String(s.id))).length;
 
+  // Berapa pesanan belum dicatat yang memakai tiap listing (untuk info di modal)
+  const usage = new Map();
+  for (const p of pending) {
+    if (p.state === 'held') continue;
+    new Set(p.lines.map(l => l.key)).forEach(k => usage.set(k, (usage.get(k) || 0) + 1));
+  }
+
   return {
+    usage,
     summary: {
       unrecorded: pending.length,
       unrecordedNet: pending.reduce((s, p) => s + (p.o.netIncome || 0), 0),
@@ -155,3 +168,20 @@ export function buildView({ orders, links, map, books, sales, from }) {
     unmapped, groups, needCheck, manualSince,
   };
 }
+
+// ── Mapping: tambah / ganti / hapus (mengembalikan array baru) ───────────────
+export function upsertMapping(map, { listingKey: key, itemName, modelName, books }, date) {
+  const clean = [];
+  for (const b of books) {
+    const q = Math.floor(Number(b.qty) || 0);
+    if (q <= 0) continue;
+    const ex = clean.find(c => sameId(c.bookId, b.bookId));
+    if (ex) ex.qty += q; else clean.push({ bookId: b.bookId, qty: q });
+  }
+  if (!key || !clean.length) throw new Error('Mapping harus berisi minimal 1 buku');
+  const entry = { listingKey: key, itemName: itemName || '', modelName: modelName || '', books: clean, updatedAt: date };
+  const i = map.findIndex(m => m.listingKey === key);
+  return i >= 0 ? map.map((m, j) => j === i ? entry : m) : [...map, entry];
+}
+
+export const removeMapping = (map, key) => map.filter(m => m.listingKey !== key);
