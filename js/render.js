@@ -969,7 +969,7 @@ export function render() {
                     <td style="font-size:12px">${esc(p.o.shippingCarrier) || '<span class="badge badge-amber">⚠️ kurir kosong</span>'}<div style="color:var(--text3)">${esc(p.note)}</div></td>
                     <td style="white-space:nowrap">${p.o.netIncome === null ? '—' : fmt(p.o.netIncome)}${p.o.netIncome !== null && !p.o.netFinal ? '<div style="color:var(--text3);font-size:11px">estimasi</div>' : ''}</td>
                     <td style="white-space:nowrap">${p.state === 'ready' ? fmt(p.hpp) : '—'}</td>
-                    <td>${stateBadge(p)}</td>
+                    <td>${stateBadge(p)}${p.state === 'ready' ? `<div style="margin-top:6px"><button class="btn btn-green btn-xs" onclick='openShopeeCatat(${JSON.stringify(p.o.orderSn)})'>Catat</button></div>` : ''}</td>
                   </tr>`).join('')}`).join('')}
               </tbody>
             </table>

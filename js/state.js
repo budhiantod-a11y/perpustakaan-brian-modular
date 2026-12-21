@@ -12,8 +12,8 @@ export let laporanSettings = {};
 // Rekonsiliasi bulanan — array of { bulan, shopee_in_transit, buku_in_transit, note, created_at }
 export let rekonsiliasi = [];
 // Data Shopee dari loadData (sheet shopee_orders / shopee_links / shopee_map).
-// TIDAK disimpan ke localStorage. Yang ikut syncToSheets hanya `map` (sheet shopee_map),
-// dan hanya kalau mapLoaded — lihat syncPayload().
+// TIDAK disimpan ke localStorage. Yang ikut syncToSheets: `map` (shopee_map) dan `links`
+// (shopee_links), hanya kalau mapLoaded — lihat syncPayload().
 export let shopee = { loaded: false, mapLoaded: false, orders: [], links: [], map: [], connected: false, lastResult: null };
 // Tanggal mulai tab Shopee: pesanan dikirim sebelum tanggal ini dianggap sudah diinput manual.
 // Preferensi per perangkat (localStorage), bukan data.
@@ -276,10 +276,11 @@ function scheduleSync() {
   syncTimer = setTimeout(() => syncToSheets(), 1500);
 }
 
-// Payload sync. shopeeMap hanya ikut kalau mapping dari Sheets sudah termuat di sesi ini.
+// Payload sync. shopeeMap + shopeeLinks hanya ikut kalau data Shopee dari Sheets (versi GAS
+// yang kenal shopee_map) sudah termuat di sesi ini — array kosong gak boleh menimpa sheet.
 function syncPayload() {
   const d = { books, sales, restocks, preorders, cashflows, drafts, laporanSettings, rekonsiliasi };
-  if (shopee.mapLoaded) d.shopeeMap = shopee.map;
+  if (shopee.mapLoaded) { d.shopeeMap = shopee.map; d.shopeeLinks = shopee.links; }
   return d;
 }
 

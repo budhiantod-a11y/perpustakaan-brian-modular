@@ -65,7 +65,10 @@ function resolveLines(o, mapByKey) {
 // Stok disimulasikan urut tanggal kirim terlama dulu (pesanan terbaru yang gak kebagian),
 // pakai salinan batch — data asli tidak disentuh.
 export function buildView({ orders, links, map, books, sales, from }) {
-  const linkBySn = new Map(links.map(l => [l.orderSn, l]));
+  // Link dianggap berlaku hanya kalau sale-nya masih ada. Sale dihapus di Penjualan →
+  // pesanan muncul lagi sebagai belum dicatat (bisa dicatat ulang).
+  const saleIds = new Set(sales.map(s => String(s.id)));
+  const linkBySn = new Map(links.filter(l => saleIds.has(String(l.saleId))).map(l => [l.orderSn, l]));
   const mapByKey = new Map(map.map(m => [m.listingKey, m]));
 
   const needCheck = [];
@@ -145,7 +148,7 @@ export function buildView({ orders, links, map, books, sales, from }) {
   }
 
   // Sale shopee manual sejak tanggal mulai → risiko dobel catat
-  const linkedSaleIds = new Set(links.map(l => String(l.saleId)));
+  const linkedSaleIds = new Set([...linkBySn.values()].map(l => String(l.saleId)));
   const manualSince = sales.filter(s => /shopee/i.test(s.note || '') && s.date >= from && !linkedSaleIds.has(String(s.id))).length;
 
   // Berapa pesanan belum dicatat yang memakai tiap listing (untuk info di modal)
@@ -185,3 +188,43 @@ export function upsertMapping(map, { listingKey: key, itemName, modelName, books
 }
 
 export const removeMapping = (map, key) => map.filter(m => m.listingKey !== key);
+
+// ── Pesanan → sale (bentuk sama dengan sale manual / bundle di sales.js) ─────
+// p = item dari buildView (state 'ready'); deductions = [{bookId, qty, cogs, details}] hasil fifoDeduct.
+// 1 buku qty 1 → sale satuan; selain itu → bundle. finalPrice = net Shopee (pesanan utuh).
+export function makeSale(p, deductions, { books, id, bundleId, date }) {
+  const net = p.o.netIncome;
+  const title = bid => findBook(books, bid)?.title || '?';
+  const totalCogs = deductions.reduce((s, d) => s + d.cogs, 0);
+  const totalQty  = deductions.reduce((s, d) => s + d.qty, 0);
+  const bc = d => d.details.map(x => ({ batchId: x.batchId, qty: x.qty, buyPrice: x.buyPrice }));
+  const common = {
+    id, date, via: 'shopee', note: p.note, customer: p.o.buyer,
+    finalPrice: net, finalSellPrice: net, cogs: totalCogs, profit: net - totalCogs,
+  };
+  if (deductions.length === 1 && totalQty === 1) {
+    const d = deductions[0];
+    const book = findBook(books, d.bookId);
+    const normalP = book ? (book.normalPrice || book.sellPrice || 0) : 0;
+    return { ...common, bookId: d.bookId, bookTitle: title(d.bookId), qty: 1, buyPrice: d.cogs,
+             normalPrice: normalP, sellPrice: normalP, priceOverride: net !== normalP, batchConsumption: bc(d) };
+  }
+  return {
+    ...common, bundleId, isBundle: true, bookId: null,
+    bookTitle: deductions.map(d => `${title(d.bookId)} x${d.qty}`).join(' + '),
+    qty: totalQty, buyPrice: totalQty ? Math.round(totalCogs / totalQty) : 0,
+    normalPrice: 0, sellPrice: 0, priceOverride: false,
+    bundleItems: deductions.map(d => ({
+      bookId: d.bookId, bookTitle: title(d.bookId), qty: d.qty, cogs: d.cogs,
+      buyPrice: d.qty ? Math.round(d.cogs / d.qty) : 0, batchConsumption: bc(d),
+    })),
+  };
+}
+
+// Snapshot untuk sheet shopee_links: buku per baris Shopee saat dicatat
+export function makeLink(p, saleId, recordedAt) {
+  return {
+    orderSn: p.o.orderSn, saleId, netRecorded: p.o.netIncome, recordedAt,
+    lines: p.lines.map(l => ({ itemId: l.itemId, modelId: l.modelId, qty: l.qty, books: l.mapped || [] })),
+  };
+}
