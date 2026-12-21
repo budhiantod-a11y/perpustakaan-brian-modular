@@ -901,6 +901,10 @@ export function render() {
       ${l.mapped
         ? `<div style="color:var(--text3);padding-left:20px">→ ${l.mapped.map(b => `${esc(bookTitle(b.bookId))} ×${b.qty}`).join(' + ')} · ${mapLink(l.key, 'ubah')}</div>`
         : ` · ${mapLink(l.key, 'petakan')}`}`;
+    // Rincian kartu "Belum dicatat": status selain siap (yang siap sudah di kartu sebelah)
+    const stateLabels = [['short', 'stok kurang', 'var(--red)'], ['unmapped', 'belum dipetakan', 'var(--amber)'], ['nonet', 'net belum ada', 'var(--amber)'], ['missingbook', 'buku tidak ditemukan', 'var(--red)'], ['held', 'ditahan', 'var(--text2)']];
+    const stateBreakdown = stateLabels.filter(([k]) => V.summary.byState[k])
+      .map(([k, label, color]) => `<span style="color:${color};font-weight:600">${V.summary.byState[k]} ${label}</span>`).join(' · ');
     const reasonText = { batal: 'Batal / retur setelah dicatat → cek Retur', selisih: 'Net final beda dengan yang dicatat', status: 'Status belum dikenal' };
 
     area.innerHTML = head + `
@@ -912,6 +916,7 @@ export function render() {
           <div class="stat-label">Belum dicatat</div>
           <div class="stat-value">${V.summary.unrecorded}</div>
           <div class="stat-sub">Net ${fmt(V.summary.unrecordedNet)}</div>
+          ${stateBreakdown ? `<div class="stat-sub" style="margin-top:4px">${stateBreakdown}</div>` : ''}
         </div>
         <div class="stat-card">
           <div class="stat-icon" style="background:#dcfce7">✅</div>

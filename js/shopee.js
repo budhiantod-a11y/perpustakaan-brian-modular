@@ -166,6 +166,8 @@ export function buildView({ orders, links, map, books, sales, from }) {
       ready: pending.filter(p => p.state === 'ready').length,
       readyNet: pending.filter(p => p.state === 'ready').reduce((s, p) => s + p.o.netIncome, 0),
       unmappedListings: unmapped.length,
+      // Jumlah per status: { ready, unmapped, nonet, short, missingbook, held }
+      byState: pending.reduce((acc, p) => { acc[p.state] = (acc[p.state] || 0) + 1; return acc; }, {}),
       needCheck: needCheck.length,
     },
     unmapped, groups, needCheck, manualSince,
