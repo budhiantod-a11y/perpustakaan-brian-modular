@@ -905,6 +905,12 @@ export function render() {
     const stateLabels = [['short', 'stok kurang', 'var(--red)'], ['unmapped', 'belum dipetakan', 'var(--amber)'], ['nonet', 'net belum ada', 'var(--amber)'], ['missingbook', 'buku tidak ditemukan', 'var(--red)'], ['held', 'ditahan', 'var(--text2)']];
     const stateBreakdown = stateLabels.filter(([k]) => V.summary.byState[k])
       .map(([k, label, color]) => `<span style="color:${color};font-weight:600">${V.summary.byState[k]} ${label}</span>`).join(' · ');
+    // Filter tanggal bagian 2: default tanggal terlama; kalau tanggal pilihan sudah habis → tanggal terlama
+    const dayKeys = V.groups.map(g => g.date || 'none');
+    let dayFilter = S.shopeeDateFilter;
+    if (dayFilter !== 'all' && !dayKeys.includes(dayFilter)) dayFilter = dayKeys[0];
+    const dayIdx = dayKeys.indexOf(dayFilter);
+    const shownGroups = dayFilter === 'all' ? V.groups : V.groups.filter(g => (g.date || 'none') === dayFilter);
     const reasonText = { batal: 'Batal / retur setelah dicatat → cek Retur', selisih: 'Net final beda dengan yang dicatat', status: 'Status belum dikenal' };
 
     area.innerHTML = head + `
@@ -961,11 +967,23 @@ export function render() {
       <div class="card">
         <div class="card-title">2. Pesanan per tanggal kirim <span style="color:var(--text3);font-weight:400">· terlama dulu</span></div>
         ${V.groups.length === 0 ? '<div style="color:var(--text3);font-size:13px">Tidak ada pesanan yang belum dicatat</div>' : `
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+            <button class="btn btn-ghost btn-sm" ${dayIdx <= 0 ? 'disabled' : ''} onclick='setShopeeDate(${JSON.stringify(dayKeys[dayIdx - 1] || '')})'>←</button>
+            <select class="inp" style="width:auto;min-width:260px" onchange="setShopeeDate(this.value)">
+              ${V.groups.map(g => {
+                const k = g.date || 'none';
+                const ready = g.items.filter(p => p.state === 'ready').length;
+                return `<option value="${k}" ${k === dayFilter ? 'selected' : ''}>${dayLabel(g.date)} · ${g.items.length} pesanan · ${ready} siap</option>`;
+              }).join('')}
+              <option value="all" ${dayFilter === 'all' ? 'selected' : ''}>Semua tanggal · ${V.summary.unrecorded} pesanan</option>
+            </select>
+            <button class="btn btn-ghost btn-sm" ${dayIdx < 0 || dayIdx >= dayKeys.length - 1 ? 'disabled' : ''} onclick='setShopeeDate(${JSON.stringify(dayKeys[dayIdx + 1] || '')})'>→</button>
+          </div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>No. Pesanan</th><th>Produk</th><th>Kurir → catatan</th><th>Net</th><th>HPP</th><th>Status</th></tr></thead>
               <tbody>
-                ${V.groups.map(g => `
+                ${shownGroups.map(g => `
                 <tr><td colspan="6" style="background:var(--bg);font-weight:600;font-size:13px">${dayLabel(g.date)} <span style="color:var(--text3);font-weight:400">· ${g.items.length} pesanan</span></td></tr>
                 ${g.items.map(p => `
                   <tr>

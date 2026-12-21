@@ -102,6 +102,7 @@ Object.assign(window, {
 
   // Tab Shopee: tanggal mulai (preferensi per perangkat, tidak memicu sync)
   setShopeeFrom(v) { S.setShopeeFrom(v); render(); },
+  setShopeeDate(v) { S.set.shopeeDateFilter(v || null); render(); },
   openShopeeMap:   ShopeeUI.openShopeeMap,
   closeShopeeMap:  ShopeeUI.closeShopeeMap,
   shopeeMapSearch: ShopeeUI.shopeeMapSearch,

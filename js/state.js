@@ -45,6 +45,8 @@ export let manualCartItems = [];
 export let cashflowExpandIn = false, cashflowExpandOut = false;
 // Modal "Petakan listing" Shopee: { key, itemName, modelName, books:[{bookId, qty}], isEdit }
 export let shopeeMapDraft = null;
+// Filter tanggal bagian 2 tab Shopee: null = otomatis (tanggal terlama), 'all', atau 'yyyy-mm-dd' / 'none' (belum dikirim)
+export let shopeeDateFilter = null;
 
 // ── Setters (needed because only declaring module can reassign) ──────────────
 export const set = {
@@ -68,6 +70,7 @@ export const set = {
   manualCartItems(v){ manualCartItems=v; },
   cashflowExpandIn(v){ cashflowExpandIn=v; }, cashflowExpandOut(v){ cashflowExpandOut=v; },
   shopeeMapDraft(v){ shopeeMapDraft=v; },
+  shopeeDateFilter(v){ shopeeDateFilter=v; },
 };
 
 // ── Sanitize data Shopee (Sheets bisa ubah tipe: angka jadi string, waktu jadi Date) ──
