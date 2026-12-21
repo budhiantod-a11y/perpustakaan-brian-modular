@@ -907,10 +907,10 @@ export function render() {
       .map(([k, label, color]) => `<span style="color:${color};font-weight:600">${V.summary.byState[k]} ${label}</span>`).join(' · ');
     // Filter tanggal bagian 2: default tanggal terlama; kalau tanggal pilihan sudah habis → tanggal terlama
     const dayKeys = V.groups.map(g => g.date || 'none');
-    let dayFilter = S.shopeeDateFilter;
-    if (dayFilter !== 'all' && !dayKeys.includes(dayFilter)) dayFilter = dayKeys[0];
+    const dayFilter = Shopee.resolveDay(V.groups, S.shopeeDateFilter);
     const dayIdx = dayKeys.indexOf(dayFilter);
     const shownGroups = dayFilter === 'all' ? V.groups : V.groups.filter(g => (g.date || 'none') === dayFilter);
+    const shownReady = shownGroups.reduce((s, g) => s + g.items.filter(p => p.state === 'ready').length, 0);
     const reasonText = { batal: 'Batal / retur setelah dicatat → cek Retur', selisih: 'Net final beda dengan yang dicatat', status: 'Status belum dikenal' };
 
     area.innerHTML = head + `
@@ -978,6 +978,7 @@ export function render() {
               <option value="all" ${dayFilter === 'all' ? 'selected' : ''}>Semua tanggal · ${V.summary.unrecorded} pesanan</option>
             </select>
             <button class="btn btn-ghost btn-sm" ${dayIdx < 0 || dayIdx >= dayKeys.length - 1 ? 'disabled' : ''} onclick='setShopeeDate(${JSON.stringify(dayKeys[dayIdx + 1] || '')})'>→</button>
+            <button class="btn btn-green btn-sm" style="margin-left:auto" ${shownReady ? '' : 'disabled'} onclick="openShopeeCatatSemua()">Catat semua yang siap (${shownReady})</button>
           </div>
           <div class="table-wrap">
             <table>

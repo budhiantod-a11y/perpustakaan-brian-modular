@@ -225,3 +225,64 @@ export function shopeeCatatConfirm(orderSn) {
   showToast(`✓ ${p.o.orderSn} dicatat · profit ${fmt(sale.profit)}`);
   _render();
 }
+
+// ── Catat semua yang siap (ikut filter tanggal) ──────────────────────────────
+function bulkPlan() {
+  const V = view();
+  const day = Shopee.resolveDay(V.groups, S.shopeeDateFilter);
+  const items = V.groups.flatMap(g => g.items);
+  const inScope = day === 'all' ? () => true : p => Shopee.dayKey(p) === day;
+  return { day, plan: Shopee.planBulk(items, S.books, inScope) };
+}
+
+const dayText = d => !d || d === 'none' ? 'belum dikirim'
+  : new Date(d + 'T00:00:00').toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+
+export function openShopeeCatatSemua() {
+  if (!S.shopee.mapLoaded) { showToast('Data Shopee belum termuat lengkap. Refresh app.', 'err'); return; }
+  const { day, plan } = bulkPlan();
+  const scope = day === 'all' ? 'semua tanggal' : dayText(day);
+  openModal(`
+    <div class="modal-title">Catat ${plan.ok.length} pesanan Shopee?</div>
+    <div style="font-size:12px;color:var(--text3);margin-bottom:12px">Cakupan: ${esc(scope)} · stok dibagi mulai tanggal kirim terlama</div>
+    <div style="padding:10px 12px;background:var(--green-s);border-radius:var(--radius-s);font-size:13px;margin-bottom:12px">
+      ✅ <strong>${plan.ok.length} pesanan siap</strong> · Net ${fmt(plan.net)} · HPP ${fmt(plan.hpp)} · Profit ${fmt(plan.net - plan.hpp)}
+    </div>
+    ${plan.short.length ? `
+    <div style="padding:10px 12px;background:var(--red-s);border-radius:var(--radius-s);font-size:13px;margin-bottom:12px">
+      <div style="font-weight:600;margin-bottom:6px">⚠️ Stok kurang — ${plan.short.length} pesanan tidak ikut dicatat:</div>
+      ${plan.shortBooks.map(b => `<div style="margin-bottom:4px"><strong>${esc(b.title)}</strong>: butuh ${b.need} · stok tersisa ${b.have}
+        <span style="color:var(--text3)">→ ${b.dates.map(x => `${dayText(x.date)} (${x.n})`).join(', ')}</span></div>`).join('')}
+      <div style="font-size:12px;color:var(--text2);margin-top:6px">Biasanya karena ada restock yang belum diinput. Setelah restock diinput, pesanan ini bisa dicatat lagi.</div>
+    </div>` : ''}
+    ${plan.skipped.length ? `<div style="font-size:12px;color:var(--text3);margin-bottom:12px">${plan.skipped.length} pesanan lain belum siap (belum dipetakan / net belum ada / ditahan) — tidak ikut.</div>` : ''}
+    <div style="font-size:12px;color:var(--text2)">Semua masuk ke Penjualan (tanggal = tanggal kirim) dan dikirim ke Google Sheets <strong>sekali</strong> di akhir.</div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal()">Batal</button>
+      <button class="btn btn-green" ${plan.ok.length ? '' : 'disabled'} onclick="shopeeCatatSemuaConfirm()">Catat ${plan.ok.length} yang cukup</button>
+    </div>`);
+}
+
+export function shopeeCatatSemuaConfirm() {
+  // Hitung ulang dari data terbaru
+  const { plan } = bulkPlan();
+  const newLinks = [];
+  let done = 0, failed = 0, profit = 0;
+  for (const p of plan.ok) {
+    // Cek stok nyata lagi sebelum potong — pesanan utuh atau tidak sama sekali
+    if (p.books.some(it => { const b = findBook(it.bookId); return !b || totalStock(b) < it.qty; })) { failed++; continue; }
+    const deductions = p.books.map(it => ({ bookId: findBook(it.bookId).id, qty: it.qty, ...fifoDeduct(findBook(it.bookId).id, it.qty) }));
+    const date = (p.o.shipTime || '').slice(0, 10) || today();
+    const sale = Shopee.makeSale(p, deductions, { books: S.books, id: uid(), bundleId: 'b_' + uid(), date });
+    S.sales.push(sale);
+    newLinks.push(Shopee.makeLink(p, sale.id, today()));
+    done++; profit += sale.profit;
+  }
+  if (done) {
+    S.shopee.links = [...S.shopee.links, ...newLinks];
+    S.save();  // satu kali sync untuk semua
+  }
+  closeModal();
+  showToast(`✓ ${done} pesanan dicatat · profit ${fmt(profit)}${failed ? ` · ${failed} dilewati (stok berubah)` : ''}`, failed ? 'err' : 'ok');
+  _render();
+}

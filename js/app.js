@@ -113,6 +113,8 @@ Object.assign(window, {
   shopeeMapDelete: ShopeeUI.shopeeMapDelete,
   openShopeeCatat: ShopeeUI.openShopeeCatat,
   shopeeCatatConfirm: ShopeeUI.shopeeCatatConfirm,
+  openShopeeCatatSemua: ShopeeUI.openShopeeCatatSemua,
+  shopeeCatatSemuaConfirm: ShopeeUI.shopeeCatatSemuaConfirm,
 
   // Cashflow card expand toggles
   toggleCashflowExpand(which) {

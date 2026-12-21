@@ -230,3 +230,56 @@ export function makeLink(p, saleId, recordedAt) {
     lines: p.lines.map(l => ({ itemId: l.itemId, modelId: l.modelId, qty: l.qty, books: l.mapped || [] })),
   };
 }
+
+// ── Catat massal: rencana + cek stok (tanpa mengubah apa pun) ────────────────
+// items = SEMUA pesanan belum dicatat (urut tanggal kirim terlama); inScope(p) = yang mau dicatat.
+// Stok dibagi berurutan: pesanan lebih lama di luar cakupan tetap "memakai" stok di simulasi
+// (dicadangkan), supaya mencatat 1 hari gak mengambil stok jatah hari sebelumnya.
+// Pesanan dicatat utuh atau tidak sama sekali. HPP = yang akan tercatat kalau dijalankan sekarang.
+export function planBulk(items, books, inScope = () => true) {
+  const sim = new Map();
+  const simBook = b => {
+    if (!sim.has(String(b.id))) sim.set(String(b.id), { ...b, batches: b.batches.map(bt => ({ ...bt })) });
+    return sim.get(String(b.id));
+  };
+  const ok = [], short = [], skipped = [];
+  let net = 0, hpp = 0;
+  for (const p of items) {
+    const mine = inScope(p);
+    if (p.state !== 'ready' && p.state !== 'short') { if (mine) skipped.push(p); continue; }
+    const lacks = [];
+    for (const it of p.books) {
+      const b = findBook(books, it.bookId);
+      const have = b ? totalStock(simBook(b)) : 0;
+      if (!b || have < it.qty) lacks.push({ bookId: it.bookId, title: b?.title || '?', need: it.qty, have });
+    }
+    if (lacks.length) { if (mine) short.push({ p, lacks }); continue; }
+    let cost = 0;
+    for (const it of p.books) {
+      const sb = simBook(findBook(books, it.bookId));
+      const r = fifoSim(sb, it.qty);
+      cost += r.cogs;
+      r.details.forEach(dt => { sb.batches.find(bt => sameId(bt.id, dt.batchId)).remaining -= dt.qty; });
+    }
+    if (mine) { ok.push(p); net += p.o.netIncome; hpp += cost; }
+  }
+  // Ringkasan kekurangan per buku: total butuh dari pesanan yang gagal, stok tersisa, tanggal terkena
+  const byBook = new Map();
+  for (const { p, lacks } of short) for (const l of lacks) {
+    const k = String(l.bookId);
+    const e = byBook.get(k) || { title: l.title, need: 0, have: l.have, dates: new Map() };
+    e.need += l.need; e.have = Math.min(e.have, l.have);
+    const d = dateOf(p.o) || '';
+    e.dates.set(d, (e.dates.get(d) || 0) + 1);
+    byBook.set(k, e);
+  }
+  const shortBooks = [...byBook.values()].map(e => ({ title: e.title, need: e.need, have: e.have, dates: [...e.dates].map(([date, n]) => ({ date, n })) }));
+  return { ok, short, skipped, net, hpp, shortBooks };
+}
+
+// Filter tanggal bagian 2: null/tanggal yang sudah habis → tanggal terlama; 'all' tetap 'all'
+export const dayKey = p => dateOf(p.o) || 'none';
+export function resolveDay(groups, filter) {
+  const keys = groups.map(g => g.date || 'none');
+  return filter === 'all' || keys.includes(filter) ? filter : (keys[0] || 'all');
+}
