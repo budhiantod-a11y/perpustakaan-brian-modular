@@ -6,7 +6,7 @@ Sekarang tiap hari transaksi Shopee diinput manual: buka detail pesanan satu-sat
 
 Solusi: GAS tarik pesanan + estimasi pendapatan bersih via **Shopee Open Platform API v2**, sekali sehari. App menampilkan daftar "Siap dicatat"; owner pilih buku (potong stok FIFO) lalu catat.
 
-Status: profil developer Shopee disubmit 17 Des 2026, review s/d 27 Des 2026. App Shopee belum dibuat. Sandbox baru bisa dipakai setelah onboarding selesai.
+Status (21 Des 2026): Go Live disetujui, toko asli terhubung, GAS live di Version 17 (bersama pengaman sync). `shopeeBackfill` 30 hari sudah jalan di sheet asli (318 pesanan). Trigger harian belum dipasang. Tab Shopee di app belum dibangun — desain mapping di bawah (bagian **Mapping listing → buku**) menunggu review owner.
 
 ---
 
@@ -20,7 +20,7 @@ Status: profil developer Shopee disubmit 17 Des 2026, review s/d 27 Des 2026. Ap
 | Tanggal sale | **Waktu barang dikirim** (`shipTime` = `pickup_done_time`); kalau belum dikirim, tanggal hari ini (bisa diubah) |
 | Angka pendapatan | **Estimasi** pendapatan bersih (`escrow_amount`) saat ditarik |
 | 1 pesanan = | 1 transaksi di app. Lebih dari 1 buku → **bundle**, `finalPrice` = net pesanan |
-| Potong stok / HPP | Owner **pilih buku manual** per pesanan. App prefill dari pilihan terakhir untuk listing yang sama, tetap bisa diubah |
+| Potong stok / HPP | **Mapping per listing** (diputuskan 21 Des 2026, menggantikan prefill per pesanan): owner memetakan listing+variasi Shopee → buku app **sekali**; mapping langsung tersimpan dan otomatis berlaku untuk semua pesanan lain dari listing itu, di tanggal mana pun. SKU Shopee kosong, jadi tidak dipakai |
 | Webhook / push | Tidak dipakai (GAS gak bisa baca header signature; POST ke GAS di-redirect 302) |
 
 ---
@@ -42,7 +42,7 @@ Status: profil developer Shopee disubmit 17 Des 2026, review s/d 27 Des 2026. Ap
 - Sheet `sales` **tidak** ditulis oleh GAS Shopee. `syncData()` clear + rewrite `sales`, jadi GAS Shopee cuma nulis ke sheet sendiri.
 - Tiap sheet punya **satu pemilik penulis**: `shopee_orders` = GAS trigger, `shopee_links` = app (via `syncData`).
 - Pattern existing: DOM lewat `render.js`, state lewat `state.js`, FIFO lewat `fifo.js`.
-- Channel detection Laporan tetap jalan: `note` sale Shopee selalu diawali `Shopee`.
+- Channel detection Laporan tetap jalan: `note` sale Shopee selalu mengandung `shopee` (`isShopee()` di `laporan.js`, case-insensitive).
 
 ---
 
@@ -73,6 +73,7 @@ Judul kolom di sheet = istilah Seller Centre; kode pakai kunci internal (`SHOPEE
 | No. Pesanan | orderSn | No. pesanan Shopee |
 | Status | status | Kode status Shopee (READY_TO_SHIP, PROCESSED, SHIPPED, TO_CONFIRM_RECEIVE, COMPLETED, IN_CANCEL, CANCELLED, TO_RETURN, UNPAID…) |
 | Pembeli | buyer | `buyer_username` (bisa tersensor, PII access off) |
+| Jasa Kirim | shippingCarrier | `shipping_carrier` dari `get_order_detail` (nama kurir pilihan pembeli). Ditambah 21 Des 2026 untuk memisahkan reguler vs instan/sameday |
 | Produk (data) | lines_json | `[{itemId, modelId, itemName, modelName, itemSku, modelSku, qty, price}]` dari `item_list` |
 | Total Dibayar Pembeli | buyerTotal | `total_amount` |
 | Total Penghasilan | netIncome | `order_income.escrow_amount` |
@@ -91,28 +92,78 @@ Kolom dicocokkan lewat **judul** (baris 1), bukan posisi: urutan kolom boleh dig
 
 ### Sheet `shopee_links` (ditulis app lewat `syncData`)
 
-Penanda pesanan sudah dicatat + memori pilihan buku per listing.
+Penanda pesanan sudah dicatat + **snapshot** buku yang benar-benar dipotong saat dicatat (gak ikut berubah kalau mapping diubah belakangan).
 
 | Kolom | Isi |
 |---|---|
 | orderSn | No. pesanan |
 | saleId | `id` sale yang dibuat |
 | netRecorded | Net yang dipakai saat dicatat |
-| lines_json | `[{itemId, modelId, qty, books:[{bookId, qty}]}]` — buku yang dipilih per baris Shopee |
+| lines_json | `[{itemId, modelId, qty, books:[{bookId, qty}]}]` — buku yang dipotong per baris Shopee |
 | recordedAt | Tanggal dicatat |
 | flag | `''`, `batal`, `selisih` (diisi app saat render, bukan disimpan) |
 
-Prefill: untuk tiap baris pesanan baru, cari link terakhir yang punya `itemId+modelId` sama → pakai `books` per 1 unit × qty.
+### Sheet `shopee_map` (ditulis app lewat `syncData`) — baru, 21 Des 2026
+
+Memori **listing → buku**. 1 baris per listing+variasi.
+
+| Kolom | Isi |
+|---|---|
+| listingKey | `itemId:modelId` (`modelId` = `0` kalau listing tanpa variasi). Kunci unik |
+| itemName | Nama listing saat dipetakan (cuma buat dibaca manusia; kunci tetap ID) |
+| modelName | Nama variasi saat dipetakan |
+| books_json | `[{bookId, qty}]` = isi **1 unit** listing. Listing satuan: `[{bookId, qty:1}]`. Listing paket: beberapa buku |
+| updatedAt | Terakhir diubah |
+
+- Ditulis oleh `shopeeSyncLinks_` (yang sudah dipanggil `syncData`), **hanya kalau** payload app punya array `shopeeMap` — pola sama dengan `shopee_links`, supaya app versi lama / sync biasa gak mengosongkan sheet ini.
+- Dibaca oleh `shopeeLoad_` (yang sudah dipanggil `loadData`) → `data.shopee.map`.
+- Jadi **tidak ada perubahan `Code.gs`**: cukup `Shopee.gs` + deploy versi baru.
 
 ### Pemetaan pesanan → sale
 
 - 1 buku, qty 1 → sale **satuan**: `finalPrice = netIncome`, `qty = 1`
 - Selain itu (qty > 1 atau > 1 buku) → sale **bundle**: `finalPrice = netIncome` (net pesanan utuh, gak dibagi → gak ada selisih pembulatan)
-- `note` = `Shopee <orderSn>`
+- `note` = **persis** konvensi owner yang sudah dipakai di data lama (diputuskan 21 Des 2026):
+  - reguler → `shopee`
+  - instan / sameday → `shopee instan/sameday`
+  - huruf kecil, tanpa No. Pesanan (hubungan sale ↔ pesanan disimpan di `shopee_links`)
+  - jenis ditentukan dari kolom **Jasa Kirim**; aturan persisnya (nama kurir mana = instan/sameday) ditetapkan setelah melihat nama kurir asli di sheet — lihat Pertanyaan terbuka
+- Kolom kurir terpisah di `sales`: **tidak** ditambah (data lama cuma punya info ini di note; nama kurir persis tetap ada di `shopee_orders`)
 - `via` = `shopee`
 - `date` = default `shipTime`, kalau kosong tanggal hari ini; bisa diubah di modal
-- `customer` = `buyer`
+- `customer` = `buyer` (username pembeli; sebelumnya owner mengosongkan kolom ini untuk Shopee — diputuskan diisi, 21 Des 2026)
 - FIFO deduct lewat `fifo.js` seperti `saveBundleSale()` / sale manual
+- Buku per pesanan = Σ (mapping listing × qty baris Shopee). Buku yang sama dari beberapa baris **digabung** dulu jadi satu item (lihat temuan FIFO no. 4)
+
+---
+
+## Mapping listing → buku (21 Des 2026)
+
+Tujuan: owner gak perlu pilih buku per pesanan. Kerja owner sebanding dengan **jumlah listing yang laku**, bukan jumlah pesanan.
+
+1. Daftar **Belum dicatat** dikelompokkan per tanggal kirim, urut **paling lama dulu**.
+2. Tiap baris produk dalam pesanan punya status: ✅ **Terpetakan** (ada di `shopee_map`) atau ⚠️ **Belum**.
+3. Owner klik baris ⚠️ → modal mapping: nama listing + variasi Shopee, **saran buku** dari pencocokan judul (nama listing vs judul buku di app), owner setuju / ganti / tambah buku (listing paket) + qty per unit.
+4. **Simpan** → mapping langsung masuk `S.shopeeMap` + sync. Semua pesanan lain dari listing yang sama (tanggal mana pun) langsung ✅. Toast: *"Mapping ini juga dipakai di N pesanan lain."*
+5. Pesanan yang semua barisnya ✅ → bisa **Catat** satu-satu, atau **"Catat semua yang lengkap"** (konfirmasi dulu: jumlah pesanan, total net, total HPP).
+6. Mapping bisa diubah kapan saja; hanya berpengaruh ke pesanan yang **belum** dicatat. Pesanan yang sudah dicatat memakai snapshot di `shopee_links`.
+
+Saran buku (bukan otomatis): normalisasi teks (huruf kecil, buang tanda baca, kata umum seperti "buku", "anak", "paket", "original"), lalu skor kata yang sama antara nama listing dan judul buku. Tampilkan 3 teratas; owner tetap yang memutuskan.
+
+---
+
+## FIFO & pencatatan mundur (cek `fifo.js`, 21 Des 2026)
+
+Konteks: transaksi Shopee Desember belum dicatat sama sekali (dikonfirmasi owner), jadi backlog ±300 pesanan akan dicatat belakangan dengan tanggal kirim masing-masing.
+
+Temuan:
+1. `fifoDeduct` **tidak melihat tanggal sale** — selalu ambil batch tertua (by `batch.date`) yang masih ada sisa **saat tombol Catat ditekan**.
+2. Akibatnya untuk backlog di **bulan yang sama**: **total HPP bulan itu tetap benar** (unit yang terpakai tetap N unit tertua, apa pun urutan catatnya). Yang bisa bergeser cuma **pembagian HPP per transaksi** (sale Shopee 1 Des bisa dapat batch yang "seharusnya" dipakai sale manual 5 Des, dan sebaliknya). Untuk laporan bulanan ini aman.
+3. Risiko nyata kalau backlog **melewati pergantian bulan**: mis. sale Januari sudah dicatat duluan lalu backlog Desember dicatat belakangan → HPP pindah antar bulan. Aturan: **"Catat semua" memproses urut tanggal kirim terlama dulu**, dan backlog sebaiknya diselesaikan sebelum tutup bulan.
+4. Bug di pola existing `saveBundleSale`: `deductions.find(d => d.bookId === item.bookId)` — kalau buku yang sama muncul 2x dalam satu bundle, `cogs`/`batchConsumption` item kedua salah. Catat Shopee **wajib menggabungkan buku yang sama** sebelum deduct (mis. 2 listing paket berbagi 1 buku).
+5. `fifoDeduct` kalau stok kurang cuma kasih toast dan return `cogs: 0` (HPP nol diam-diam). Catat Shopee **wajib cek stok semua buku dulu** (seperti `saveBundleSale`), dan di "Catat semua" pesanan yang stoknya kurang **dilewati** + ditandai **"Stok kurang"**, bukan dicatat dengan HPP 0.
+6. Catat memakai stok **saat ini**: kalau ada restock bertanggal sesudah tanggal kirim, batch itu bisa terpakai oleh sale yang tanggalnya lebih awal. Total tetap benar (no. 2); dicatat saja sebagai keterbatasan.
+7. Stok app Desember sekarang **lebih besar dari fisik** (penjualan Shopee belum dipotong). Mencatat backlog justru membetulkannya; stok kurang (no. 5) = tanda data restock/stok app ada yang belum lengkap.
 
 ---
 
@@ -138,35 +189,81 @@ Signing: `HMAC-SHA256(partner_key, partner_id + path + timestamp [+ access_token
 
 ---
 
-## Alur App (tab Shopee)
+## Alur App (tab Shopee) — desain 21 Des 2026
+
+Tab baru **Shopee**, di navigasi **tepat sesudah Penjualan**.
 
 ```
-┌───────────────────────────────────────────────────────┐
-│ Shopee   Terakhir ditarik: 17 Des 23:00  [Tarik sekarang] │
-├───────────────────────────────────────────────────────┤
-│ SIAP DICATAT (5)                       Net: Rp 412.300 │
-│ ☐ 2412170ABC  Dikirim  Paket Bobo x1         Rp 85.400 │
-│     → Bobo #12 x1, Bobo #13 x1  (prefill)    [Ubah]    │
-│ ☐ 2412170ABD  Diproses Ensiklopedia Anak x2  Rp 172.900│
-│     → ⚠ Pilih buku                            [Pilih]  │
-│                                   [Catat yang dicentang]│
-├───────────────────────────────────────────────────────┤
-│ PERLU DICEK (1)                                        │
-│ 2412150XYZ  Batal setelah dicatat → buka Retur         │
-│ 2412100QWE  Net final Rp 84.900 ≠ dicatat Rp 85.400    │
-├───────────────────────────────────────────────────────┤
-│ SUDAH DICATAT (bulan ini)  …                           │
-└───────────────────────────────────────────────────────┘
+Dashboard  Stok buku  Penjualan  [Shopee]  Restock  Laporan  …
+┌──────────────────────────────────────────────────────────────┐
+│ Shopee   Terakhir ditarik: 21 Des 23:00        [Tarik sekarang] │
+│ ┌ Belum dicatat ┐┌ Siap dicatat ┐┌ Listing belum ┐┌ Perlu dicek ┐ │
+│ │ 318 · Rp 24jt ││ 0            ││ dipetakan 47  ││ 0           │ │
+├──────────────────────────────────────────────────────────────┤
+│ 1. LISTING BELUM DIPETAKAN  (urut jumlah pesanan terbanyak)    │
+│   Paket Seri Dino 3 Buku   saran: Dino Rex, Ptera, Tri  42 [Petakan] │
+│   Wipe Clean · Huruf       saran: Wipe Clean ABC        31 [Petakan] │
+├──────────────────────────────────────────────────────────────┤
+│ 2. PESANAN PER TANGGAL KIRIM (terlama dulu) [Catat semua yang lengkap (n)] │
+│   Senin, 1 Des · 9 pesanan                                     │
+│   2612010ABC  ✅ Paket Seri Dino ×1       Rp 117.330  HPP 78.000 [Catat]   │
+│   2612010ABD  ⚠️ Ensiklopedia ×2 belum dipetakan  Rp 121.180    [Petakan] │
+│   2612010ABE  ⚠️ Stok kurang: Dino Rex kurang 1   Rp 98.000              │
+├──────────────────────────────────────────────────────────────┤
+│ 3. PERLU DICEK                                                 │
+│   2612150XYZ  Batal setelah dicatat → buka Retur               │
+│   2612100QWE  Net final Rp 84.900 ≠ dicatat Rp 85.400          │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-- **Siap dicatat** = status READY_TO_SHIP / PROCESSED / SHIPPED / TO_CONFIRM_RECEIVE / COMPLETED dan belum ada di `shopee_links`
-- Pesanan UNPAID, atau batal sebelum dicatat → tidak tampil
-- Modal pilih buku: per baris Shopee, cari buku (pakai search existing) + qty; tampil HPP FIFO & profit (= net − HPP); cek stok cukup
-- "Catat yang dicentang" hanya untuk baris yang sudah lengkap pilihan bukunya
-- **Perlu dicek**:
-  - Sudah dicatat, sekarang status CANCELLED / IN_CANCEL / TO_RETURN → tombol ke modal Retur existing
-  - `netFinal = TRUE` dan `netIncome ≠ netRecorded` → tampil selisih; owner koreksi via Edit Sale existing (atau abaikan)
-- File baru `js/shopee.js` (logic + modal), render tab di `render.js` (modify minimal), tombol nav + `goTab` list di `index.html` / `app.js`, state `shopeeOrders` / `shopeeLinks` di `state.js`
+### Dua langkah: Petakan ≠ Catat
+
+| Langkah | Yang terjadi | Masuk tab Penjualan? |
+|---|---|---|
+| **Petakan** | Simpan listing → buku di `shopee_map`. Pesanan jadi ✅ siap dicatat. Stok **belum** dipotong | Belum |
+| **Catat** | Pesanan jadi sale: stok dipotong FIFO, HPP + profit dihitung, `shopee_links` ditulis | Ya |
+
+Setelah dicatat, sale muncul di **Penjualan** (tanggal = tanggal kirim, note `shopee` / `shopee instan/sameday`, customer = username pembeli, via `shopee`) dan ikut Dashboard, Laporan (channel Shopee via note), Cashflow, Laporan Keuangan. Pesanan hilang dari daftar belum dicatat.
+
+### Bagian-bagian
+
+- **Ringkasan** (4 kartu): belum dicatat (jumlah + total net), siap dicatat, listing belum dipetakan, perlu dicek.
+- **1. Listing belum dipetakan** — tempat kerja utama untuk backlog. Satu baris per `listingKey` yang punya pesanan belum dicatat, urut **jumlah pesanan terbanyak** (map 10 teratas biasanya sudah menutup sebagian besar pesanan). Tampil saran buku dari pencocokan judul.
+- **2. Pesanan per tanggal kirim** — dikelompokkan per tanggal, terlama dulu. Tiap pesanan: no. pesanan, pembeli, produk + status (✅ / ⚠️ belum dipetakan / ⚠️ stok kurang / ⚠️ net belum ada), net, HPP. Tombol **Catat** (lengkap) atau **Petakan** (belum).
+- **3. Perlu dicek** — sudah dicatat lalu batal/retur (→ modal Retur existing), atau `netFinal = TRUE` dan net final ≠ net dicatat (→ Edit Sale existing, atau abaikan).
+- **Siap dicatat** = status READY_TO_SHIP / PROCESSED / SHIPPED / TO_CONFIRM_RECEIVE / COMPLETED, belum ada di `shopee_links`, net sudah ada, semua baris terpetakan. UNPAID atau batal sebelum dicatat → tidak tampil.
+
+### Modal "Petakan listing"
+
+- Judul: nama listing + variasi Shopee.
+- Isi **1 unit** listing: daftar buku + qty + stok saat ini; hapus (×) per buku; kolom cari untuk tambah buku (pakai search existing). Prefill dari saran judul (3 teratas, owner yang memutuskan).
+- Info dampak: *"Mapping ini juga dipakai di N pesanan lain."*
+- **Simpan mapping** → `S.shopeeMap` + sync. Lalu app **menawarkan**: *"N pesanan dari listing ini sudah lengkap. Catat sekarang?"* → masuk ke cek stok di bawah (owner tetap bisa pilih nanti).
+
+### Cek stok sebelum catat (wajib, juga untuk 1 pesanan)
+
+Sebelum apa pun dipotong, app menghitung kebutuhan stok semua pesanan yang akan dicatat lalu tampilkan ringkasan:
+
+```
+Catat 41 pesanan?
+✅ 38 pesanan siap   · Net Rp 4.215.000 · HPP Rp 2.890.000
+⚠️ Stok kurang — 3 pesanan tidak bisa dicatat:
+   Dino Rex   butuh 41 · stok 38 · kurang 3  → 18 Des (2), 19 Des (1)
+   Biasanya karena ada restock yang belum diinput.
+[ Batal ]   [ Catat 38 yang cukup ]
+```
+
+Aturan:
+- Stok dibagi **urut tanggal kirim terlama dulu**; kalau habis, pesanan **terbaru** yang gak kebagian.
+- Satu pesanan dicatat **utuh atau tidak sama sekali** (gak ada potong sebagian).
+- Buku yang sama dari beberapa baris/listing dalam satu pesanan **digabung** dulu (temuan FIFO no. 4).
+- Pesanan yang dilewati tetap di daftar dengan ⚠️ *"Stok kurang: <judul> kurang N"*; setelah restock diinput, otomatis bisa dicatat lagi.
+- **Batal** = tidak ada yang berubah.
+- Hasil dikirim ke Sheets **sekali** di akhir (satu `save()`), bukan per pesanan.
+
+### File
+
+`js/shopee.js` (logic: mapping, saran judul, cek stok, catat; modal), render tab di `render.js` (modify minimal), tombol nav + `goTab` di `index.html` / `app.js`, state `shopeeOrders` / `shopeeLinks` / `shopeeMap` di `state.js` (ikut payload `syncToSheets`).
 
 ---
 
@@ -179,6 +276,11 @@ Signing: `HMAC-SHA256(partner_key, partner_id + path + timestamp [+ access_token
 - Stok buku gak cukup → modal blok seperti sale manual
 - `bootFetching` guard tetap berlaku: catat Shopee gak boleh sync sebelum boot fetch selesai
 - Sale Shopee dihapus di app → link ikut dihapus supaya pesanan balik ke Siap dicatat
+- Listing dihapus lalu dibuat ulang di Shopee → `itemId` baru → perlu dipetakan ulang (mapping lama dibiarkan)
+- Listing dipetakan ke buku yang belum ada di app → tambah buku dulu (Stok Buku), baru petakan
+- Buku di mapping dihapus dari app → baris jadi ⚠️ lagi, minta petakan ulang
+- Sync ditolak pengaman (`⛔ Ditolak`) setelah "Catat semua" → data app lama; refresh app, mapping & link yang belum tersimpan harus diulang. Catat semua dikirim **sekali** di akhir (bukan per pesanan)
+- `shopee_map` dan `shopee_links` ditulis clear + rewrite (sama seperti sheet lain), jadi app dengan data lama bisa menghapus mapping. Saat membangun langkah 3: tambahkan keduanya ke `SYNC_GUARD_TABLES` di `Pengaman.gs`, **dengan syarat** tabel hanya dicek kalau payload memang membawa field-nya (app versi lama yang gak kirim `shopeeMap` gak boleh bikin semua sync ditolak)
 
 ---
 
@@ -195,14 +297,23 @@ Signing: `HMAC-SHA256(partner_key, partner_id + path + timestamp [+ access_token
 
 ## Urutan kerja
 
-1. `GAS-Shopee` + perubahan `doGet` / `loadData` / `syncData` → tes sandbox (isi sheet benar)
-2. Tab Shopee read-only (daftar + net)
-3. Modal pilih buku + catat sale + `shopee_links`
-4. Seksi Perlu dicek
-5. Go Live
+1. ✅ `GAS-Shopee` + hook `doGet` / `loadData` / `syncData` → diuji di sheet salinan, lalu live (Version 17)
+2. ✅ Go Live, backfill 30 hari di sheet asli
+3. GAS: sheet `shopee_map` (baca di `shopeeLoad_`, tulis di `shopeeSyncLinks_`) → deploy versi baru
+4. Tab Shopee read-only (daftar per tanggal kirim + net + status ✅/⚠️)
+5. Modal mapping + saran judul + simpan ke `shopee_map`
+6. Catat satu pesanan → sale + `shopee_links` (gabung buku sama, cek stok)
+7. "Catat semua yang lengkap" (urut tanggal kirim, lewati stok kurang)
+8. Seksi Perlu dicek
+9. `shopeeSetupTrigger` (trigger harian) — bisa kapan saja, gak tergantung app
 
 ---
 
 ## Pertanyaan terbuka
 
-- Host sandbox Shopee yang aktif untuk akun ini (dicek setelah app dibuat)
+- **Aturan instan/sameday**: nama kurir di kolom Jasa Kirim mana yang dihitung instan/sameday? Tunggu backfill dengan kolom Jasa Kirim, lalu daftar nama uniknya dicek bareng owner
+
+Diputuskan 21 Des 2026 (owner: "you decide"): bagian 2 menampilkan **semua** pesanan belum dicatat dengan statusnya; riwayat cukup lewat **tab Penjualan** (tidak ada seksi Sudah dicatat di tab Shopee); tawaran **"Catat sekarang?"** setelah simpan mapping **dipakai**.
+- Kolom readable "Produk" (`Judul A ×1; Judul B ×2`) di `shopee_orders`: ditunda, owner bilang nanti
+- Rekap harian (tab rumus terpisah): ditunda
+- Format kolom uang tidak kena ke baris yang tersembunyi filter saat backfill jalan → matikan filter sebelum Run manual (owner memilih tidak diperbaiki di kode)

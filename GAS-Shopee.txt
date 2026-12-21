@@ -43,6 +43,7 @@ var SHOPEE_ORDER_COLUMNS = [
   ['orderSn',        'No. Pesanan'],
   ['status',         'Status'],
   ['buyer',          'Pembeli'],
+  ['shippingCarrier','Jasa Kirim'],
   ['lines_json',     'Produk (data)'],
   ['buyerTotal',     'Total Dibayar Pembeli'],
   ['netIncome',      'Total Penghasilan'],
@@ -358,7 +359,7 @@ function shopeeGetOrderDetails_(shop, sns) {
   if (!sns.length) return [];
   var r = shopeeCall_(shop, 'get', '/api/v2/order/get_order_detail', {
     order_sn_list: sns.join(','),
-    response_optional_fields: 'buyer_username,total_amount,item_list,pay_time,pickup_done_time'
+    response_optional_fields: 'buyer_username,total_amount,item_list,pay_time,pickup_done_time,shipping_carrier'
   });
   return r.order_list || [];
 }
@@ -402,6 +403,7 @@ function shopeeOrderRow_(o, income) {
   });
   var row = {
     orderSn: o.order_sn, status: o.order_status || '', buyer: o.buyer_username || '',
+    shippingCarrier: o.shipping_carrier || '',
     lines_json: JSON.stringify(lines), buyerTotal: Number(o.total_amount) || 0,
     netIncome: '', netFinal: o.order_status === 'COMPLETED' ? 'TRUE' : 'FALSE', shopeeFees: '',
     createTime: shopeeFmt_(o.create_time), payTime: shopeeFmt_(o.pay_time),
