@@ -188,15 +188,20 @@ let bootFetching = false;  // Phase 2: block sync while fetching from Sheets
 
 export function setGsUrl(url) { gsUrl = url; localStorage.setItem(GS_KEY, url); }
 
-export function updateSyncUI(state) {
+export function updateSyncUI(state, detail='') {
   const btn = document.getElementById('sync-btn'), dot = document.getElementById('sync-dot'), lbl = document.getElementById('sync-label');
   if (!btn) return;
   btn.className = 'sync-btn'; dot.className = 'sync-dot';
+  btn.title = 'Sync ke Google Sheets';
   if (state==='syncing') { btn.classList.add('syncing'); dot.classList.add('pulse'); lbl.textContent='Syncing...'; }
   else if (state==='synced'||state==='connected') { btn.classList.add('synced'); lbl.textContent='Synced ✓'; }
+  else if (state==='rejected') { btn.classList.add('error'); lbl.textContent='⛔ Ditolak: data lama, refresh app'; btn.title = detail; }
   else if (state==='error') { btn.classList.add('error'); lbl.textContent='Sync gagal'; }
   else { lbl.textContent = gsUrl ? 'Google Sheets' : 'Setup Sheets'; }
 }
+
+// Pesan dari pengaman di GAS (syncGuard_) selalu diawali "Sync ditolak"
+const isGuardReject = json => !!json && !json.ok && /^Sync ditolak/.test(String(json.error || ''));
 
 function scheduleSync() {
   if (!gsUrl) return;
@@ -215,12 +220,15 @@ export async function syncToSheets(showFeedback=false) {
       body: JSON.stringify({ action:'sync', data:{ books, sales, restocks, preorders, cashflows, drafts, laporanSettings, rekonsiliasi } }), redirect:'follow' });
     const json = JSON.parse(await res.text());
     if (json.ok) { updateSyncUI('connected'); if(showFeedback) console.log('Sync OK'); return; }
+    // Ditolak pengaman: Sheet aman, jangan coba ulang lewat GET
+    if (isGuardReject(json)) { console.warn(json.error); updateSyncUI('rejected', json.error); return; }
     throw new Error(json.error);
   } catch(err) {
     try {
       const enc = encodeURIComponent(JSON.stringify({ books, sales, restocks, preorders, cashflows, drafts, laporanSettings, rekonsiliasi }));
       const json2 = await (await fetch(`${gsUrl}?action=sync&payload=${enc}`, {redirect:'follow'})).json();
       if (json2.ok) { updateSyncUI('connected'); return; }
+      if (isGuardReject(json2)) { console.warn(json2.error); updateSyncUI('rejected', json2.error); return; }
     } catch(e2) {}
     updateSyncUI('error');
   }
