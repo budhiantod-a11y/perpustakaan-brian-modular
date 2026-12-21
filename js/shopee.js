@@ -283,3 +283,16 @@ export function resolveDay(groups, filter) {
   const keys = groups.map(g => g.date || 'none');
   return filter === 'all' || keys.includes(filter) ? filter : (keys[0] || 'all');
 }
+
+// ── Isi pesanan disesuaikan saat Catat (batal sebagian, barang tidak terkirim) ──
+// sent = [{bookId, qty}] yang benar-benar dikirim (qty ≤ isi pesanan). '' kalau tidak berubah.
+export function adjustNote(p, sent, books) {
+  const qtyOf = (list, id) => list.filter(b => sameId(b.bookId, id)).reduce((s, b) => s + b.qty, 0);
+  const removed = p.books
+    .map(b => ({ bookId: b.bookId, less: b.qty - qtyOf(sent, b.bookId) }))
+    .filter(x => x.less > 0);
+  if (!removed.length) return '';
+  const total = p.books.reduce((s, b) => s + b.qty, 0);
+  const kirim = sent.reduce((s, b) => s + b.qty, 0);
+  return `Shopee: isi disesuaikan, dikirim ${kirim} dari ${total} buku (tidak dikirim: ${removed.map(x => `${findBook(books, x.bookId)?.title || '?'} ×${x.less}`).join(', ')})`;
+}

@@ -306,6 +306,18 @@ Aturan:
 
 ---
 
+## Kasus nyata: isi pesanan ≠ yang dikirim (22 Des 2026)
+
+Net Shopee selalu = yang benar-benar dibayar. Yang bisa salah adalah **buku yang dipotong** (app pakai isi pesanan asli).
+
+| Kasus | Kapan ketahuan | Cara beres |
+|---|---|---|
+| Batal sebagian (seller batalkan 1 item, Shopee tetap catat isi lama, net cuma untuk yang dikirim) | Sebelum dicatat (biasanya tampil ⚠️ stok kurang / net kecil) | **Sesuaikan & catat**: di modal Catat kurangi qty buku yang tidak dikirim (tidak bisa melebihi isi pesanan). Yang dipotong cuma yang dikirim; `editNote` = "Shopee: isi disesuaikan, dikirim X dari Y buku (tidak dikirim: …)" |
+| Refund / penyesuaian setelah dana dilepas (pesanan COMPLETED, Seller Centre: "Penyesuaian Pesanan") | Setelah dicatat | **Retur** existing per judul yang tidak terkirim: qty, 📦 Balik ke Stok, refund = nominal penyesuaian (dibagi per judul, total harus pas), tanggal = tanggal penyesuaian. Laporan Keuangan + Cashflow ikut benar; baris Penjualan / Dashboard / Laporan performa tetap angka asli (perilaku Retur umum) |
+
+- API: `escrow_amount` (Total Penghasilan) **tidak berubah** oleh penyesuaian setelah dana dilepas — terbukti di kasus 21 Des. Penyesuaian kemungkinan ada di field/endpoint lain; belum diselidiki (bisa pakai `shopeeDebugEscrow`). Sampai itu ada, kasus ini tidak terdeteksi otomatis — andalkan notifikasi komplain/refund Shopee.
+- Deteksi otomatis batal sebagian (usulan, belum dibuat): tandai kalau net < ±60% nilai barang (Σ harga × qty). Bukan "net < HPP" — owner kadang sengaja jual rugi (dead stock).
+
 ## Setup (owner, sekali)
 
 1. Tunggu approval profil developer (≤ 27 Des 2026)

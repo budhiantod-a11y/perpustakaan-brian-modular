@@ -47,6 +47,8 @@ export let cashflowExpandIn = false, cashflowExpandOut = false;
 export let shopeeMapDraft = null;
 // Filter tanggal bagian 2 tab Shopee: null = otomatis (tanggal terlama), 'all', atau 'yyyy-mm-dd' / 'none' (belum dikirim)
 export let shopeeDateFilter = null;
+// Modal Catat 1 pesanan: { orderSn, books:[{bookId, qty, max}] } — qty bisa dikurangi (batal sebagian)
+export let shopeeCatatDraft = null;
 
 // ── Setters (needed because only declaring module can reassign) ──────────────
 export const set = {
@@ -71,6 +73,7 @@ export const set = {
   cashflowExpandIn(v){ cashflowExpandIn=v; }, cashflowExpandOut(v){ cashflowExpandOut=v; },
   shopeeMapDraft(v){ shopeeMapDraft=v; },
   shopeeDateFilter(v){ shopeeDateFilter=v; },
+  shopeeCatatDraft(v){ shopeeCatatDraft=v; },
 };
 
 // ── Sanitize data Shopee (Sheets bisa ubah tipe: angka jadi string, waktu jadi Date) ──

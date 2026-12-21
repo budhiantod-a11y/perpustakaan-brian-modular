@@ -113,6 +113,9 @@ Object.assign(window, {
   shopeeMapDelete: ShopeeUI.shopeeMapDelete,
   openShopeeCatat: ShopeeUI.openShopeeCatat,
   shopeeCatatConfirm: ShopeeUI.shopeeCatatConfirm,
+  shopeeCatatQty:  ShopeeUI.shopeeCatatQty,
+  shopeeCatatDate: ShopeeUI.shopeeCatatDate,
+  closeShopeeCatat: ShopeeUI.closeShopeeCatat,
   openShopeeCatatSemua: ShopeeUI.openShopeeCatatSemua,
   shopeeCatatSemuaConfirm: ShopeeUI.shopeeCatatSemuaConfirm,
 

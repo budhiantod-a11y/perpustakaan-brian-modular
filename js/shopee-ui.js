@@ -169,59 +169,111 @@ export function shopeeMapDelete() {
 }
 
 // ── Catat 1 pesanan → sale di Penjualan ─────────────────────────────────────
+// Isi bisa dikurangi (batal sebagian / barang tidak terkirim): yang dipotong cuma yang dikirim.
 const findPending = (V, sn) => V.groups.flatMap(g => g.items).find(p => p.o.orderSn === sn);
+const CATATABLE = ['ready', 'short'];
 
 export function openShopeeCatat(orderSn) {
   if (!S.shopee.mapLoaded) { showToast('Data Shopee belum termuat lengkap. Refresh app.', 'err'); return; }
   const p = findPending(view(), orderSn);
-  if (!p || p.state !== 'ready') { showToast('Pesanan ini belum siap dicatat', 'err'); return; }
-  const date = (p.o.shipTime || '').slice(0, 10) || today();
-  // HPP yang benar-benar akan tercatat kalau dicatat SEKARANG (stok saat ini), bukan simulasi urutan
-  const hpp = p.books.reduce((s, it) => s + fifoSim(findBook(it.bookId), it.qty).cogs, 0);
+  if (!p || !CATATABLE.includes(p.state)) { showToast('Pesanan ini belum bisa dicatat', 'err'); return; }
+  S.set.shopeeCatatDraft({
+    orderSn,
+    date: (p.o.shipTime || '').slice(0, 10) || today(),
+    books: p.books.map(b => ({ bookId: b.bookId, qty: b.qty, max: b.qty })),
+  });
+  drawCatatModal();
+}
+
+function drawCatatModal() {
+  const d = S.shopeeCatatDraft;
+  if (!d) return;
+  const p = findPending(view(), d.orderSn);
+  if (!p) { closeShopeeCatat(); return; }
+  const sent = d.books.filter(b => b.qty > 0);
+  const lacks = sent.filter(it => { const b = findBook(it.bookId); return !b || totalStock(b) < it.qty; });
+  // HPP yang benar-benar akan tercatat kalau dicatat SEKARANG (stok saat ini)
+  const hpp = sent.reduce((s, it) => { const b = findBook(it.bookId); return s + (b ? fifoSim(b, it.qty).cogs : 0); }, 0);
+  const note = Shopee.adjustNote(p, sent, S.books);
+  const canSave = sent.length > 0 && lacks.length === 0;
   openModal(`
     <div class="modal-title">Catat pesanan Shopee</div>
     <div style="margin-bottom:14px;padding:10px 12px;background:var(--bg);border-radius:var(--radius-s);font-size:13px">
       <div style="font-weight:600">${esc(p.o.orderSn)} · ${esc(p.o.buyer)}</div>
       <div style="color:var(--text3);font-size:12px">${esc(p.o.status)} · kirim ${esc(p.o.shipTime || 'belum dikirim')} · ${esc(p.o.shippingCarrier || 'kurir kosong')}</div>
     </div>
-    <div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:6px">Stok yang dipotong (FIFO):</div>
-    ${p.books.map(it => {
+    <div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:6px">Buku yang <u>benar-benar dikirim</u> (stok dipotong FIFO):</div>
+    ${d.books.map((it, idx) => {
       const b = findBook(it.bookId);
-      return `<div class="bundle-item-row" style="display:flex;justify-content:space-between;gap:12px">
-        <span style="font-weight:600;font-size:13px">${esc(b?.title || '?')} ×${it.qty}</span>
-        <span style="font-size:12px;color:var(--text3);white-space:nowrap">stok ${b ? totalStock(b) : 0} → ${b ? totalStock(b) - it.qty : 0}</span>
+      const stock = b ? totalStock(b) : 0;
+      const kurang = it.qty > 0 && stock < it.qty;
+      return `<div class="bundle-item-row" style="display:flex;gap:12px;align-items:center;${kurang ? 'border-color:var(--red);background:#fef2f2' : ''}${it.qty === 0 ? 'opacity:.55' : ''}">
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:600;font-size:13px">${esc(b?.title || '?')}${it.qty < it.max ? ` <span class="badge badge-amber" style="font-size:10px">dikurangi dari ${it.max}</span>` : ''}</div>
+          <div style="font-size:11px;color:${kurang ? 'var(--red)' : 'var(--text3)'}">stok ${stock}${it.qty ? ` → ${stock - it.qty}` : ''}${kurang ? ' · stok tidak cukup' : ''}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button class="btn btn-ghost btn-xs" ${it.qty <= 0 ? 'disabled' : ''} onclick="shopeeCatatQty(${idx},-1)">−</button>
+          <span style="font-weight:700;min-width:24px;text-align:center">${it.qty}</span>
+          <button class="btn btn-ghost btn-xs" ${it.qty >= it.max ? 'disabled' : ''} onclick="shopeeCatatQty(${idx},1)">+</button>
+        </div>
       </div>`;
     }).join('')}
+    ${note ? `<div style="font-size:12px;color:var(--amber);margin-top:6px">✎ ${esc(note)}<br><span style="color:var(--text3)">Disimpan di editNote transaksi.</span></div>` : ''}
     <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:13px;margin:14px 0">
       <span style="color:var(--text3)">Net</span><strong>${fmt(p.o.netIncome)}${p.o.netFinal ? '' : ' <span style="font-weight:400;color:var(--text3)">(estimasi)</span>'}</strong>
       <span style="color:var(--text3)">HPP</span><span>${fmt(hpp)}</span>
-      <span style="color:var(--text3)">Profit</span><strong style="color:var(--green)">${fmt(p.o.netIncome - hpp)}</strong>
+      <span style="color:var(--text3)">Profit</span><strong style="color:${p.o.netIncome - hpp < 0 ? 'var(--red)' : 'var(--green)'}">${fmt(p.o.netIncome - hpp)}</strong>
       <span style="color:var(--text3)">Catatan</span><span>${esc(p.note)}</span>
       <span style="color:var(--text3)">Customer</span><span>${esc(p.o.buyer)}</span>
     </div>
     <div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:6px">Tanggal transaksi:</div>
-    <input class="inp" type="date" id="shopee-catat-date" value="${date}">
+    <input class="inp" type="date" id="shopee-catat-date" value="${d.date}" onchange="shopeeCatatDate(this.value)">
+    ${!sent.length ? '<div style="font-size:12px;color:var(--red);margin-top:8px">Minimal 1 buku dikirim.</div>' : ''}
+    ${lacks.length ? '<div style="font-size:12px;color:var(--red);margin-top:8px">Stok tidak cukup — kurangi buku yang tidak dikirim, atau input restock dulu.</div>' : ''}
     <div class="modal-footer">
-      <button class="btn btn-ghost" onclick="closeModal()">Batal</button>
-      <button class="btn btn-green" onclick='shopeeCatatConfirm(${JSON.stringify(p.o.orderSn)})'>Catat ke Penjualan</button>
+      <button class="btn btn-ghost" onclick="closeShopeeCatat()">Batal</button>
+      <button class="btn btn-green" ${canSave ? '' : 'disabled'} onclick="shopeeCatatConfirm()">Catat ke Penjualan</button>
     </div>`);
 }
 
-export function shopeeCatatConfirm(orderSn) {
-  const date = document.getElementById('shopee-catat-date')?.value || today();
+export function shopeeCatatQty(idx, delta) {
+  const it = S.shopeeCatatDraft?.books[idx];
+  if (!it) return;
+  it.qty = Math.min(it.max, Math.max(0, it.qty + delta));
+  drawCatatModal();
+}
+
+export function shopeeCatatDate(v) {
+  if (S.shopeeCatatDraft && v) S.shopeeCatatDraft.date = v;
+}
+
+export function closeShopeeCatat() {
+  S.set.shopeeCatatDraft(null);
+  closeModal();
+}
+
+export function shopeeCatatConfirm() {
+  const d = S.shopeeCatatDraft;
+  if (!d) return;
+  const date = document.getElementById('shopee-catat-date')?.value || d.date || today();
   // Hitung ulang dari data terbaru — jangan percaya keadaan saat modal dibuka
-  const p = findPending(view(), orderSn);
-  if (!p || p.state !== 'ready') { closeModal(); showToast('Pesanan ini sudah tidak siap dicatat (stok / status berubah)', 'err'); _render(); return; }
-  for (const it of p.books) {
+  const p = findPending(view(), d.orderSn);
+  if (!p || !CATATABLE.includes(p.state)) { closeShopeeCatat(); showToast('Pesanan ini sudah tidak bisa dicatat (status berubah)', 'err'); _render(); return; }
+  const sent = d.books.filter(b => b.qty > 0).map(b => ({ bookId: b.bookId, qty: Math.min(b.qty, p.books.find(x => String(x.bookId) === String(b.bookId))?.qty || 0) }));
+  if (!sent.length || sent.some(b => !b.qty)) { showToast('Isi pesanan tidak valid', 'err'); return; }
+  for (const it of sent) {
     const b = findBook(it.bookId);
-    if (!b || totalStock(b) < it.qty) { closeModal(); showToast(`Stok ${b?.title || 'buku'} tidak cukup`, 'err'); _render(); return; }
+    if (!b || totalStock(b) < it.qty) { showToast(`Stok ${b?.title || 'buku'} tidak cukup`, 'err'); drawCatatModal(); return; }
   }
-  const deductions = p.books.map(it => ({ bookId: findBook(it.bookId).id, qty: it.qty, ...fifoDeduct(findBook(it.bookId).id, it.qty) }));
+  const deductions = sent.map(it => ({ bookId: findBook(it.bookId).id, qty: it.qty, ...fifoDeduct(findBook(it.bookId).id, it.qty) }));
   const sale = Shopee.makeSale(p, deductions, { books: S.books, id: uid(), bundleId: 'b_' + uid(), date });
+  const note = Shopee.adjustNote(p, sent, S.books);
+  if (note) sale.editNote = note;
   S.sales.push(sale);
   S.shopee.links = [...S.shopee.links, Shopee.makeLink(p, sale.id, today())];
   S.save();
-  closeModal();
+  closeShopeeCatat();
   showToast(`✓ ${p.o.orderSn} dicatat · profit ${fmt(sale.profit)}`);
   _render();
 }
