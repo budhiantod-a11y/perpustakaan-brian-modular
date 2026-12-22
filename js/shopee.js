@@ -61,14 +61,28 @@ function resolveLines(o, mapByKey) {
   return { lines, books: [...merged.values()] };
 }
 
+// ── Penyesuaian Pesanan (refund/koreksi setelah dana cair) ───────────────────
+// Beres kalau total refund di Retur = potongannya, atau owner menandai beres untuk nominal itu
+// (nominal berubah lagi → muncul lagi). Return null kalau tidak ada / sudah beres.
+export function openAdjustment(o, link, sale) {
+  const adj = o.adjustment || 0;
+  if (!adj || link.adjDone === adj) return null;
+  const refunded = (sale?.returLog || []).reduce((s, r) => s + (Number(r.refundAmount) || 0), 0);
+  if (Math.round(refunded + adj) === 0) return null;
+  return { amount: adj, refunded };
+}
+
+export const markAdjustmentDone = (links, orderSn, amount) =>
+  links.map(l => l.orderSn === orderSn ? { ...l, adjDone: amount } : l);
+
 // ── View lengkap tab Shopee ──────────────────────────────────────────────────
 // Stok disimulasikan urut tanggal kirim terlama dulu (pesanan terbaru yang gak kebagian),
 // pakai salinan batch — data asli tidak disentuh.
 export function buildView({ orders, links, map, books, sales, from }) {
   // Link dianggap berlaku hanya kalau sale-nya masih ada. Sale dihapus di Penjualan →
   // pesanan muncul lagi sebagai belum dicatat (bisa dicatat ulang).
-  const saleIds = new Set(sales.map(s => String(s.id)));
-  const linkBySn = new Map(links.filter(l => saleIds.has(String(l.saleId))).map(l => [l.orderSn, l]));
+  const saleById = new Map(sales.map(s => [String(s.id), s]));
+  const linkBySn = new Map(links.filter(l => saleById.has(String(l.saleId))).map(l => [l.orderSn, l]));
   const mapByKey = new Map(map.map(m => [m.listingKey, m]));
 
   const needCheck = [];
@@ -79,6 +93,9 @@ export function buildView({ orders, links, map, books, sales, from }) {
       if (HELD.includes(o.status) || o.status === 'CANCELLED') needCheck.push({ o, link, reason: 'batal' });
       else if (!RECORDABLE.includes(o.status)) needCheck.push({ o, link, reason: 'status' });
       else if (o.netFinal && o.netIncome !== null && o.netIncome !== link.netRecorded) needCheck.push({ o, link, reason: 'selisih' });
+      const sale = saleById.get(String(link.saleId));
+      const adj = openAdjustment(o, link, sale);
+      if (adj) needCheck.push({ o, link, reason: 'penyesuaian', adj, sale });
       continue;
     }
     if (HIDDEN.includes(o.status)) continue;

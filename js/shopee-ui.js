@@ -278,6 +278,37 @@ export function shopeeCatatConfirm() {
   _render();
 }
 
+// ── Tarik pesanan terbaru dari Shopee sekarang (di luar jadwal 23:00) ─────────
+export async function shopeePullNow() {
+  if (S.shopeePulling) return;
+  const redraw = () => { if (S.currentTab === 'shopee') _render(); };
+  S.set.shopeePulling(true);
+  redraw();
+  let msg, type = 'ok';
+  try {
+    const r = await S.pullShopee();
+    msg = `✓ ${r.count} pesanan Shopee diperbarui${r.adjusted ? ` · ${r.adjusted} penyesuaian baru` : ''}`;
+    if (r.warning) { msg += ` · ⚠ ${r.warning}`; type = 'err'; }
+  } catch (e) {
+    msg = e.message; type = 'err';
+  }
+  S.set.shopeePulling(false);
+  redraw();
+  showToast(msg, type);
+}
+
+// ── Penyesuaian Pesanan: tandai beres (yang tidak lewat Retur, mis. koreksi ongkir) ──
+export function shopeeAdjDone(orderSn) {
+  if (!S.shopee.mapLoaded) { showToast('Data Shopee belum termuat lengkap. Refresh app.', 'err'); return; }
+  const c = view().needCheck.find(x => x.reason === 'penyesuaian' && x.o.orderSn === orderSn);
+  if (!c) return;
+  if (!confirm(`Tandai penyesuaian ${c.adj.amount < 0 ? '−' : '+'}${fmt(Math.abs(c.adj.amount))} pesanan ${orderSn} sudah beres?\n\nIni cuma menghilangkannya dari daftar. Uang dan stok TIDAK berubah. Kalau uangnya belum tercatat, catat dulu di Retur atau Cashflow.`)) return;
+  S.shopee.links = Shopee.markAdjustmentDone(S.shopee.links, orderSn, c.adj.amount);
+  S.save();
+  showToast('✓ Ditandai beres');
+  _render();
+}
+
 // ── Catat semua yang siap (ikut filter tanggal) ──────────────────────────────
 function bulkPlan() {
   const V = view();

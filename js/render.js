@@ -872,6 +872,7 @@ export function render() {
         <div class="period-bar" style="margin-bottom:0">
           <label>Mulai dari</label>
           <input type="date" value="${S.shopeeFrom}" onchange="setShopeeFrom(this.value)">
+          <button class="btn btn-primary btn-sm" ${S.shopeePulling || !sh.mapLoaded ? 'disabled' : ''} onclick="shopeePullNow()">${S.shopeePulling ? '⏳ Menarik… (±30 detik)' : '🔄 Tarik sekarang'}</button>
         </div>
       </div>`;
 
@@ -912,6 +913,15 @@ export function render() {
     const shownGroups = dayFilter === 'all' ? V.groups : V.groups.filter(g => (g.date || 'none') === dayFilter);
     const shownReady = shownGroups.reduce((s, g) => s + g.items.filter(p => p.state === 'ready').length, 0);
     const reasonText = { batal: 'Batal / retur setelah dicatat → cek Retur', selisih: 'Net final beda dengan yang dicatat', status: 'Status belum dikenal' };
+    const adjText = c => {
+      const sisa = -c.adj.amount - c.adj.refunded;
+      return `<strong>Penyesuaian ${c.adj.amount < 0 ? '−' : '+'}${fmt(Math.abs(c.adj.amount))}</strong> setelah dana cair
+        <div style="font-size:12px;color:var(--text3)">Penghasilan akhir ${fmt(c.o.netIncome + c.adj.amount)}${c.adj.refunded ? ` · di Retur ${fmt(c.adj.refunded)}, ${sisa > 0 ? 'kurang' : 'lebih'} ${fmt(Math.abs(sisa))}` : ''}</div>
+        <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+          ${c.adj.amount < 0 ? `<button class="btn btn-primary btn-xs" onclick='openReturModal(${JSON.stringify(c.sale.id)})'>↩ Retur</button>` : ''}
+          <button class="btn btn-ghost btn-xs" onclick='shopeeAdjDone(${JSON.stringify(c.o.orderSn)})'>Tandai beres</button>
+        </div>`;
+    };
 
     area.innerHTML = head + `
       ${V.manualSince ? `<div class="alert-bar"><span>⚠ Ada <strong>${V.manualSince} transaksi Penjualan</strong> dengan catatan "shopee" sejak ${S.shopeeFrom}. Pastikan pesanan itu tidak dicatat dua kali — atau geser tanggal "Mulai dari".</span></div>` : ''}
@@ -940,7 +950,7 @@ export function render() {
           <div class="stat-icon" style="background:#fee2e2">🔍</div>
           <div class="stat-label">Perlu dicek</div>
           <div class="stat-value" style="color:var(--red)">${V.summary.needCheck}</div>
-          <div class="stat-sub">Batal / selisih setelah dicatat</div>
+          <div class="stat-sub">Batal / selisih / penyesuaian</div>
         </div>
       </div>
 
@@ -991,7 +1001,7 @@ export function render() {
                     <td style="white-space:nowrap">${esc(p.o.orderSn)}<div style="color:var(--text3);font-size:12px">${esc(p.o.buyer)}</div></td>
                     <td style="font-size:12px">${p.lines.map(lineText).join('<br>')}</td>
                     <td style="font-size:12px">${esc(p.o.shippingCarrier) || '<span class="badge badge-amber">⚠️ kurir kosong</span>'}<div style="color:var(--text3)">${esc(p.note)}</div></td>
-                    <td style="white-space:nowrap">${p.o.netIncome === null ? '—' : fmt(p.o.netIncome)}${p.o.netIncome !== null && !p.o.netFinal ? '<div style="color:var(--text3);font-size:11px">estimasi</div>' : ''}</td>
+                    <td style="white-space:nowrap">${p.o.netIncome === null ? '—' : fmt(p.o.netIncome)}${p.o.netIncome !== null && !p.o.netFinal ? '<div style="color:var(--text3);font-size:11px">estimasi</div>' : ''}${p.o.adjustment ? `<div style="color:var(--red);font-size:11px">penyesuaian ${p.o.adjustment < 0 ? '−' : '+'}${fmt(Math.abs(p.o.adjustment))}</div>` : ''}</td>
                     <td style="white-space:nowrap">${p.state === 'ready' ? fmt(p.hpp) : '—'}</td>
                     <td>${stateBadge(p)}${p.state === 'ready' ? `<div style="margin-top:6px"><button class="btn btn-green btn-xs" onclick='openShopeeCatat(${JSON.stringify(p.o.orderSn)})'>Catat</button></div>` : p.state === 'short' ? `<div style="margin-top:6px"><button class="btn btn-ghost btn-xs" onclick='openShopeeCatat(${JSON.stringify(p.o.orderSn)})'>Sesuaikan &amp; catat</button></div>` : ''}</td>
                   </tr>`).join('')}`).join('')}
@@ -1011,7 +1021,7 @@ export function render() {
                 <tr>
                   <td>${esc(c.o.orderSn)}</td>
                   <td><span class="badge badge-gray">${esc(c.o.status)}</span></td>
-                  <td>${reasonText[c.reason] || c.reason}</td>
+                  <td>${c.reason === 'penyesuaian' ? adjText(c) : reasonText[c.reason] || c.reason}</td>
                   <td>${c.o.netIncome === null ? '—' : fmt(c.o.netIncome)}</td>
                   <td>${c.link ? fmt(c.link.netRecorded) : '—'}</td>
                 </tr>`).join('')}

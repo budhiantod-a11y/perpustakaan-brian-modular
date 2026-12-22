@@ -116,6 +116,8 @@ Object.assign(window, {
   shopeeCatatQty:  ShopeeUI.shopeeCatatQty,
   shopeeCatatDate: ShopeeUI.shopeeCatatDate,
   closeShopeeCatat: ShopeeUI.closeShopeeCatat,
+  shopeeAdjDone:   ShopeeUI.shopeeAdjDone,
+  shopeePullNow:   ShopeeUI.shopeePullNow,
   openShopeeCatatSemua: ShopeeUI.openShopeeCatatSemua,
   shopeeCatatSemuaConfirm: ShopeeUI.shopeeCatatSemuaConfirm,
 

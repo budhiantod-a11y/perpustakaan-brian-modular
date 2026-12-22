@@ -49,6 +49,7 @@ var SHOPEE_ORDER_COLUMNS = [
   ['buyerTotal',     'Total Dibayar Pembeli'],
   ['netIncome',      'Total Penghasilan'],
   ['netFinal',       'Penghasilan Final'],
+  ['adjustment',     'Penyesuaian Pesanan'],
   ['shopeeFees',     'Total Biaya Shopee'],
   ['commissionFee',  'Biaya Administrasi'],
   ['processingFee',  'Biaya Proses Pesanan'],
@@ -70,11 +71,14 @@ var SHOPEE_FEE_FIELDS = {
   transactionFee: 'seller_transaction_fee'
 };
 // Kolom uang: ditulis ke sheet sebagai ANGKA (bisa di-SUM), kolom lain sebagai teks
-var SHOPEE_MONEY_KEYS = ['buyerTotal', 'netIncome', 'shopeeFees'].concat(Object.keys(SHOPEE_FEE_FIELDS));
-var SHOPEE_LINK_HEADERS = ['orderSn', 'saleId', 'netRecorded', 'lines_json', 'recordedAt'];
+// adjustment = total_adjustment_amount: refund/koreksi SETELAH dana dilepas (minus = dipotong).
+// netIncome (escrow_amount) TIDAK ikut berubah — Penghasilan Akhir = netIncome + adjustment.
+var SHOPEE_MONEY_KEYS = ['buyerTotal', 'netIncome', 'adjustment', 'shopeeFees'].concat(Object.keys(SHOPEE_FEE_FIELDS));
+var SHOPEE_LINK_HEADERS = ['orderSn', 'saleId', 'netRecorded', 'lines_json', 'recordedAt', 'adjDone'];
 // Mapping listing → buku. listingKey = itemId_modelId (pakai '_' bukan ':' — '123:0' bisa
 // dibaca Sheets sebagai jam). books_json = isi 1 unit listing: [{bookId, qty}].
 var SHOPEE_MAP_HEADERS = ['listingKey', 'itemName', 'modelName', 'books_json', 'updatedAt'];
+var SHOPEE_RECHECK_DAYS = 30; // pesanan selesai yang dicek ulang penyesuaiannya tiap tarikan
 var SHOPEE_LOAD_DAYS = 180;   // pesanan lebih lama dari ini gak dikirim ke app (biar payload kecil)
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -159,6 +163,9 @@ function shopeeDebugEscrow() {
 function shopeePullTrigger() {
   var res = shopeePull_();
   if (!res.ok) throw new Error('Tarik Shopee gagal: ' + res.error);
+  // Pesanan sudah tersimpan; yang gagal cuma cek penyesuaian
+  if (res.warning) throw new Error('Pesanan tersimpan, tapi ' + res.warning);
+  Logger.log('✓ %s pesanan ditarik, %s penyesuaian diperbarui', res.count, res.adjusted);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -195,6 +202,7 @@ function shopeeLoadUnsafe_(ss) {
     o.buyerTotal = Number(o.buyerTotal) || 0;
     o.netIncome  = o.netIncome === '' ? null : (Number(o.netIncome) || 0);
     o.netFinal   = o.netFinal === 'TRUE';
+    o.adjustment = Number(o.adjustment) || 0;
     o.shopeeFees = Number(o.shopeeFees) || 0;
     Object.keys(SHOPEE_FEE_FIELDS).forEach(function(col) { o[col] = Number(o[col]) || 0; });
     return o;
@@ -207,6 +215,7 @@ function shopeeLoadUnsafe_(ss) {
     l.orderSn     = String(l.orderSn || '');
     l.saleId      = Number(l.saleId) || l.saleId;
     l.netRecorded = Number(l.netRecorded) || 0;
+    l.adjDone     = Number(l.adjDone) || 0;
     l.lines       = shopeeParseJson_(l.lines_json, []);
     delete l.lines_json;
     return l;
@@ -257,7 +266,7 @@ function shopeeWriteLinks_(ss, links) {
   writeSheet(ss, SHOPEE_LINKS_SHEET, links, SHOPEE_LINK_HEADERS, function(l) {
     return [
       String(l.orderSn || ''), l.saleId || '', Number(l.netRecorded) || 0,
-      JSON.stringify(l.lines || []), l.recordedAt || ''
+      JSON.stringify(l.lines || []), l.recordedAt || '', Number(l.adjDone) || ''
     ];
   });
 }
@@ -331,6 +340,11 @@ function shopeePull_() {
     var n = shopeePullRange_(shop, last - 3600, now);
     p.setProperty('SHOPEE_LAST_PULL', String(now));
     var res = { ok: true, count: n, at: shopeeFmt_(now) };
+    try {
+      res.adjusted = shopeeRecheckAdjustments_(shop, now);
+    } catch (err) {
+      res.warning = 'cek penyesuaian gagal: ' + err.message;
+    }
     p.setProperty('SHOPEE_LAST_RESULT', JSON.stringify(res));
     return res;
   } catch (err) {
@@ -351,13 +365,50 @@ function shopeePullRange_(shop, from, to) {
   for (var i = 0; i < sns.length; i += 50) {
     var chunk = sns.slice(i, i + 50);
     var details = shopeeGetOrderDetails_(shop, chunk);
+    var snOf = function(o) { return o.order_sn; };
     var escrows = shopeeGetEscrows_(shop, details
-      .filter(function(o) { return o.order_status !== 'UNPAID'; })
-      .map(function(o) { return o.order_sn; }));
+      .filter(function(o) { return o.order_status !== 'UNPAID' && o.order_status !== 'COMPLETED'; }).map(snOf));
+    var done = shopeeGetEscrowSingles_(shop, details
+      .filter(function(o) { return o.order_status === 'COMPLETED'; }).map(snOf));
+    Object.keys(done).forEach(function(sn) { escrows[sn] = done[sn]; });
     details.forEach(function(o) { rows.push(shopeeOrderRow_(o, escrows[o.order_sn])); });
   }
   shopeeUpsertOrders_(rows);
   return rows.length;
+}
+
+// Penyesuaian bisa muncul setelah pesanan selesai, dan belum pasti Shopee mengubah update_time-nya
+// (kalau tidak, tarikan harian gak akan melihatnya). Jadi pesanan COMPLETED yang update terakhirnya
+// dalam SHOPEE_RECHECK_DAYS hari dicek ulang. Hanya kolom Penyesuaian Pesanan yang ditulis.
+// Return jumlah pesanan yang nilainya berubah.
+function shopeeRecheckAdjustments_(shop, startedAt) {
+  var cutoff = shopeeFmt_(shopeeNow_() - SHOPEE_RECHECK_DAYS * 86400);
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var old = {}, sns = [];
+  readSheet(ss, SHOPEE_ORDERS_SHEET, function(row, headers) {
+    var o = {};
+    headers.forEach(function(h, c) { o[shopeeColKey_(String(h).trim())] = row[c]; });
+    var sn = String(o.orderSn || '');
+    if (!sn || o.status !== 'COMPLETED' || String(o.updateTime || '') < cutoff) return;
+    old[sn] = shopeeMoney_(o.adjustment);
+    sns.push(sn);
+  });
+
+  var changed = [], stoppedAt = -1, got = 0;
+  for (var i = 0; i < sns.length; i += 50) {
+    // Batas eksekusi Apps Script 6 menit: berhenti sebelum itu, simpan yang sudah didapat
+    if (shopeeNow_() - startedAt > 240) { stoppedAt = i; break; }
+    var escrows = shopeeGetEscrowSingles_(shop, sns.slice(i, i + 50));
+    got += Object.keys(escrows).length;
+    Object.keys(escrows).forEach(function(sn) {
+      var adj = Number(escrows[sn].total_adjustment_amount) || 0;
+      if (old[sn] !== adj) changed.push({ orderSn: sn, adjustment: adj });
+    });
+  }
+  if (changed.length) shopeeUpsertOrders_(changed);
+  if (sns.length && !got && stoppedAt !== 0) throw new Error('Shopee tidak mengirim rincian satu pesanan pun');
+  if (stoppedAt > -1) throw new Error('waktu habis, ' + (sns.length - stoppedAt) + ' pesanan belum dicek');
+  return changed.length;
 }
 
 // Shopee batasi rentang update_time maks 15 hari per call → dipecah per 14 hari.
@@ -386,6 +437,33 @@ function shopeeGetOrderDetails_(shop, sns) {
     response_optional_fields: 'buyer_username,total_amount,item_list,pay_time,pickup_done_time,shipping_carrier'
   });
   return r.order_list || [];
+}
+
+// Escrow pesanan COMPLETED: selalu lewat get_escrow_detail per pesanan (10 paralel), BUKAN batch.
+// Di backfill 22 Des 2026 jalur batch menghasilkan penyesuaian 0 untuk pesanan yang di
+// get_escrow_detail punya total_adjustment_amount -145674.
+function shopeeGetEscrowSingles_(shop, sns) {
+  var out = {}, path = '/api/v2/payment/get_escrow_detail';
+  for (var i = 0; i < sns.length; i += 10) {
+    var chunk = sns.slice(i, i + 10), responses = [];
+    try {
+      responses = UrlFetchApp.fetchAll(chunk.map(function(sn) {
+        return { url: shopeeSignedUrl_(shop, path, { order_sn: sn }), method: 'get', muteHttpExceptions: true };
+      }));
+    } catch (e) {
+      Logger.log('Escrow paralel gagal, ambil satu-satu');
+    }
+    chunk.forEach(function(sn, k) {
+      var json = responses[k] ? shopeeParseJson_(responses[k].getContentText(), null) : null;
+      var d = json && !json.error ? json.response : null;
+      if (!d || !d.order_income) {
+        try { d = shopeeCall_(shop, 'get', path, { order_sn: sn }); }
+        catch (err) { Logger.log('Escrow %s belum ada: %s', sn, err.message); }
+      }
+      if (d && d.order_income) out[sn] = d.order_income;
+    });
+  }
+  return out;
 }
 
 // Escrow = estimasi/akhir uang yang diterima penjual setelah potongan Shopee.
@@ -429,7 +507,7 @@ function shopeeOrderRow_(o, income) {
     orderSn: o.order_sn, status: o.order_status || '', buyer: o.buyer_username || '',
     shippingCarrier: o.shipping_carrier || '',
     lines_json: JSON.stringify(lines), buyerTotal: Number(o.total_amount) || 0,
-    netIncome: '', netFinal: o.order_status === 'COMPLETED' ? 'TRUE' : 'FALSE', shopeeFees: '',
+    netIncome: '', adjustment: '', netFinal: o.order_status === 'COMPLETED' ? 'TRUE' : 'FALSE', shopeeFees: '',
     createTime: shopeeFmt_(o.create_time), payTime: shopeeFmt_(o.pay_time),
     shipTime: shopeeFmt_(o.pickup_done_time), updateTime: shopeeFmt_(o.update_time),
     pulledAt: shopeeFmt_(shopeeNow_())
@@ -437,6 +515,8 @@ function shopeeOrderRow_(o, income) {
   Object.keys(SHOPEE_FEE_FIELDS).forEach(function(col) { row[col] = ''; });
   if (income && income.escrow_amount !== undefined && income.escrow_amount !== null) {
     row.netIncome = Number(income.escrow_amount) || 0;
+    // Cuma diisi untuk COMPLETED (jalur batch tidak bisa diandalkan untuk penyesuaian)
+    if (o.order_status === 'COMPLETED') row.adjustment = Number(income.total_adjustment_amount) || 0;
     var total = 0;
     Object.keys(SHOPEE_FEE_FIELDS).forEach(function(col) {
       row[col] = Number(income[SHOPEE_FEE_FIELDS[col]]) || 0;
@@ -477,7 +557,7 @@ function shopeeUpsertOrders_(rows) {
   });
 
   // Kolom yang dipertahankan kalau escrow gagal diambil
-  var KEEP = ['netIncome', 'shopeeFees'].concat(Object.keys(SHOPEE_FEE_FIELDS));
+  var KEEP = ['netIncome', 'adjustment', 'shopeeFees'].concat(Object.keys(SHOPEE_FEE_FIELDS));
   // Bersihkan No. Pesanan dobel yang sudah ada: simpan baris dengan "Ditarik Pada" terbaru,
   // isi kolom buatan sendiri dari baris yang dibuang tetap dibawa kalau di baris yang disimpan kosong.
   var index = {}, deduped = [];
@@ -621,7 +701,7 @@ function shopeeFetch_(url, opts) {
   return json;
 }
 
-function shopeeCall_(shop, method, path, query, body) {
+function shopeeSignedUrl_(shop, path, query) {
   var c = shopeeCfg_();
   var ts = shopeeNow_();
   var q = {
@@ -629,9 +709,13 @@ function shopeeCall_(shop, method, path, query, body) {
     sign: shopeeHmac_(c.key, c.id + path + ts + shop.access_token + shop.shop_id)
   };
   if (query) Object.keys(query).forEach(function(k) { q[k] = query[k]; });
+  return c.host + path + '?' + shopeeQs_(q);
+}
+
+function shopeeCall_(shop, method, path, query, body) {
   var opts = { method: method };
   if (body) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(body); }
-  return shopeeFetch_(c.host + path + '?' + shopeeQs_(q), opts).response;
+  return shopeeFetch_(shopeeSignedUrl_(shop, path, query), opts).response;
 }
 
 function shopeeParseJson_(s, fallback) {

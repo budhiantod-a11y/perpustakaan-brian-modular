@@ -49,6 +49,8 @@ export let shopeeMapDraft = null;
 export let shopeeDateFilter = null;
 // Modal Catat 1 pesanan: { orderSn, books:[{bookId, qty, max}] } — qty bisa dikurangi (batal sebagian)
 export let shopeeCatatDraft = null;
+// true selama "Tarik sekarang" berjalan (tombol dikunci supaya gak dobel)
+export let shopeePulling = false;
 
 // ── Setters (needed because only declaring module can reassign) ──────────────
 export const set = {
@@ -74,6 +76,7 @@ export const set = {
   shopeeMapDraft(v){ shopeeMapDraft=v; },
   shopeeDateFilter(v){ shopeeDateFilter=v; },
   shopeeCatatDraft(v){ shopeeCatatDraft=v; },
+  shopeePulling(v){ shopeePulling=v; },
 };
 
 // ── Sanitize data Shopee (Sheets bisa ubah tipe: angka jadi string, waktu jadi Date) ──
@@ -104,13 +107,14 @@ function sanitizeShopee(raw) {
     buyerTotal: numOr0(o.buyerTotal),
     netIncome:  o.netIncome === null || o.netIncome === undefined || o.netIncome === '' ? null : numOr0(o.netIncome),
     netFinal:   o.netFinal === true || o.netFinal === 'TRUE' || o.netFinal === 'true',
+    adjustment: numOr0(o.adjustment),   // penyesuaian setelah dana cair (GAS lama: tidak ada → 0)
     shopeeFees: numOr0(o.shopeeFees),
     createTime: shopeeTime(o.createTime), payTime: shopeeTime(o.payTime),
     shipTime:   shopeeTime(o.shipTime),   updateTime: shopeeTime(o.updateTime),
     pulledAt:   shopeeTime(o.pulledAt),
   })).filter(o => o.orderSn);
   const links = toArr(r.links).map(l => ({
-    ...l, orderSn: String(l.orderSn || ''), netRecorded: numOr0(l.netRecorded), lines: toArr(l.lines),
+    ...l, orderSn: String(l.orderSn || ''), netRecorded: numOr0(l.netRecorded), adjDone: numOr0(l.adjDone), lines: toArr(l.lines),
   })).filter(l => l.orderSn);
   const map = toArr(r.map).map(m => ({
     listingKey: String(m.listingKey || ''), itemName: String(m.itemName || ''), modelName: String(m.modelName || ''),
@@ -354,6 +358,26 @@ export async function loadFromSheets() {
     }
   } catch(e) {}
   updateSyncUI('error'); return false;
+}
+
+// ── Shopee "Tarik sekarang" ──────────────────────────────────────────────────
+// GAS menarik pesanan terbaru ke sheet shopee_orders, lalu app mengambil ulang HANYA daftar
+// pesanan Shopee. Buku, penjualan, link & mapping di app tidak diganti (mungkin ada perubahan
+// yang belum terkirim), dan tidak ada save()/sync dari sini.
+export async function pullShopee() {
+  if (!gsUrl) throw new Error('Google Sheets belum terhubung');
+  if (bootFetching || !shopee.mapLoaded) throw new Error('Data Shopee belum termuat. Refresh app dulu.');
+  const get = async action => JSON.parse(await (await fetch(`${gsUrl}?action=${action}&t=${Date.now()}`, { redirect: 'follow' })).text());
+  let res;
+  try { res = await get('shopee_pull'); }
+  catch (e) { throw new Error('Tidak ada jawaban dari Google. Cek internet, lalu coba lagi.'); }
+  if (!res.ok) throw new Error(res.error || 'Tarik Shopee gagal');
+  let fresh;
+  try { fresh = sanitizeShopee((await get('load')).data?.shopee); } catch (e) {}
+  if (!fresh?.loaded) throw new Error('Pesanan sudah masuk ke Sheet, tapi app gagal memuatnya. Refresh app.');
+  shopee.orders = fresh.orders;
+  shopee.lastResult = fresh.lastResult;
+  return res;
 }
 
 // ── Phase 2: Sheets-first boot fetch ─────────────────────────────────────────

@@ -203,6 +203,7 @@ Diletakkan sebagai file kedua di project Apps Script yang sama. Secrets di **Pro
    - `get_order_list` (update_time) → `get_order_detail` (per 50) → `get_escrow_detail_batch` (per 50, fallback satu-satu)
    - Upsert ke `shopee_orders` (baca sheet sekali, ubah di memory, tulis sekali)
    - `lastPull` hanya maju kalau sukses
+   - Tombol **Tarik sekarang** di tab Shopee (`S.pullShopee`): panggil `shopee_pull`, lalu `load`, dan **hanya** `shopee.orders` yang diganti; buku/penjualan/link/mapping di app tidak disentuh dan tidak ada sync
 4. **`shopeeSetupTrigger()`** — buat trigger harian jam 23 (timezone project: Asia/Jakarta).
 5. **`shopeeBackfill(days)`** — tarik mundur N hari, dijalankan manual sekali di awal.
 6. **`loadData()`** — tambah `shopeeOrders` dan `shopeeLinks`. **`syncData()`** — tambah tulis `shopee_links`.
@@ -313,9 +314,13 @@ Net Shopee selalu = yang benar-benar dibayar. Yang bisa salah adalah **buku yang
 | Kasus | Kapan ketahuan | Cara beres |
 |---|---|---|
 | Batal sebagian (seller batalkan 1 item, Shopee tetap catat isi lama, net cuma untuk yang dikirim) | Sebelum dicatat (biasanya tampil ⚠️ stok kurang / net kecil) | **Sesuaikan & catat**: di modal Catat kurangi qty buku yang tidak dikirim (tidak bisa melebihi isi pesanan). Yang dipotong cuma yang dikirim; `editNote` = "Shopee: isi disesuaikan, dikirim X dari Y buku (tidak dikirim: …)" |
-| Refund / penyesuaian setelah dana dilepas (pesanan COMPLETED, Seller Centre: "Penyesuaian Pesanan") | Setelah dicatat | **Retur** existing per judul yang tidak terkirim: qty, 📦 Balik ke Stok, refund = nominal penyesuaian (dibagi per judul, total harus pas), tanggal = tanggal penyesuaian. Laporan Keuangan + Cashflow ikut benar; baris Penjualan / Dashboard / Laporan performa tetap angka asli (perilaku Retur umum) |
+| Refund / penyesuaian setelah dana dilepas (pesanan COMPLETED, Seller Centre: "Penyesuaian Pesanan") | Setelah dicatat | **Retur** existing per judul yang tidak terkirim: qty, 📦 Balik ke Stok, refund = nominal penyesuaian (dibagi per judul, total harus pas), tanggal = tanggal penyesuaian. Muncul otomatis di **Perlu dicek**. Laporan Keuangan + Cashflow ikut benar; baris Penjualan / Dashboard / Laporan performa tetap angka asli (perilaku Retur umum) |
 
-- API: `escrow_amount` (Total Penghasilan) **tidak berubah** oleh penyesuaian setelah dana dilepas — terbukti di kasus 21 Des. Penyesuaian kemungkinan ada di field/endpoint lain; belum diselidiki (bisa pakai `shopeeDebugEscrow`). Sampai itu ada, kasus ini tidak terdeteksi otomatis — andalkan notifikasi komplain/refund Shopee.
+- API (terbukti dari `shopeeDebugEscrow`, 22 Des): `escrow_amount` **tidak berubah** oleh penyesuaian setelah dana dilepas. Nominalnya ada di `total_adjustment_amount` (−145.674), hasil akhirnya di `escrow_amount_after_adjustment` (145.676).
+- Kolom **Penyesuaian Pesanan** di `shopee_orders` = `total_adjustment_amount`. `netIncome` sengaja **tidak** diganti: refund dicatat lewat Retur, jadi mengganti net = potongan dobel.
+- Angka penyesuaian diambil lewat `get_escrow_detail` per pesanan. Jalur `get_escrow_detail_batch` menghasilkan 0 untuk pesanan yang sama (22 Des), jadi tidak dipakai untuk pesanan COMPLETED.
+- Tiap tarikan mengecek ulang pesanan COMPLETED yang update terakhirnya ≤ 30 hari (`shopeeRecheckAdjustments_`), karena belum pasti penyesuaian mengubah `update_time`. Kalau cek ini gagal, pesanan tetap tersimpan dan Google kirim email error.
+- **Perlu dicek** menampilkan penyesuaian pesanan yang sudah dicatat sampai total refund di Retur = nominalnya, atau owner klik **Tandai beres** (disimpan di `shopee_links.adjDone` = nominal yang dibereskan; nominal berubah lagi → muncul lagi). Tandai beres tidak mengubah uang/stok.
 - Deteksi otomatis batal sebagian (usulan, belum dibuat): tandai kalau net < ±60% nilai barang (Σ harga × qty). Bukan "net < HPP" — owner kadang sengaja jual rugi (dead stock).
 
 ## Setup (owner, sekali)
