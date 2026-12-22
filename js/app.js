@@ -53,7 +53,7 @@ function goTab(tab, btn) {
     const tabs = ['dashboard','stok','scanner','penjualan','shopee','restock','laporan','preorder','cashflow','laporan-keuangan'];
     document.querySelectorAll('.nav-tab')[tabs.indexOf(tab)]?.classList.add('active');
   }
-  S.set.stokSearch(''); S.set.stokPub(''); S.set.stokCat('');
+  S.set.stokSearch(''); S.set.stokPub(''); S.set.stokCat(''); S.set.saleSearch('');
   if (tab !== 'stok') { S.set.showImportPanel(false); S.set.importRows([]); S.set.importDone(false); }
   render();
 }
@@ -97,6 +97,7 @@ Object.assign(window, {
   goTab,
 
   // Period changes (used in dashboard/laporan date inputs)
+  setSaleSearch(v) { S.set.saleSearch(v); render(); },
   setPeriodFrom(v) { S.period.from = v; S.save(); render(); },
   setPeriodTo(v)   { S.period.to = v;   S.save(); render(); },
 

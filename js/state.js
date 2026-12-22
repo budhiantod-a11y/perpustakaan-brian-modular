@@ -32,6 +32,8 @@ export let period = { from: localDate().slice(0,7)+'-01', to: localDate() };
 // ── UI / Scanner / Import / Bundle state ─────────────────────────────────────
 export let currentTab = 'dashboard';
 export let stokSearch = '', stokPub = '', stokCat = '';
+// Pencarian buku di tab Penjualan (judul / barcode, termasuk isi bundle)
+export let saleSearch = '';
 export let searchDebounceTimer = null;
 export let scannerJustFired = false;
 export let scanMode = null, scanResult = null, scanQty = 1;
@@ -60,6 +62,7 @@ export const set = {
   rekonsiliasi(v){ rekonsiliasi=v; },
   period(v){ period=v; },
   currentTab(v){ currentTab=v; }, stokSearch(v){ stokSearch=v; }, stokPub(v){ stokPub=v; },
+  saleSearch(v){ saleSearch=v; },
   stokCat(v){ stokCat=v; }, searchDebounceTimer(v){ searchDebounceTimer=v; },
   scannerJustFired(v){ scannerJustFired=v; }, scanMode(v){ scanMode=v; },
   scanResult(v){ scanResult=v; }, scanQty(v){ scanQty=v; },

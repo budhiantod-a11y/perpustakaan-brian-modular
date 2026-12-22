@@ -14,7 +14,7 @@ export function render() {
   const _focusSnapshot = (() => {
     const el = document.activeElement;
     if (!el || !el.id) return null;
-    const trackedIds = ['cf-search', 'stok-search-input', 'po-search', 'lk-persediaan-search'];
+    const trackedIds = ['cf-search', 'stok-search-input', 'po-search', 'lk-persediaan-search', 'sale-search'];
     if (!trackedIds.includes(el.id)) return null;
     return { id: el.id, start: el.selectionStart, end: el.selectionEnd };
   })();
@@ -610,7 +610,20 @@ export function render() {
 
   // ── PENJUALAN ──────────────────────────────────────────────────────────────
   if (S.currentTab === 'penjualan') {
-    const penjualanFiltered = S.sales.filter(s => s.date >= S.period.from && s.date <= S.period.to);
+    // Pencarian buku: semua kata harus ada di judul, atau barcode cocok. Bundle dicek per isi.
+    const saleWords = S.saleSearch.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const barcodeById = saleWords.length ? new Map(S.books.map(b => [String(b.id), String(b.barcode || '').toLowerCase()])) : null;
+    const hitBook = it => {
+      const title = String(it.bookTitle || '').toLowerCase();
+      return saleWords.every(w => title.includes(w)) || (barcodeById.get(String(it.bookId)) || '').includes(saleWords.join(' '));
+    };
+    const saleItems = x => x.isBundle && x.bundleItems?.length ? x.bundleItems : [x];
+    const penjualanFiltered = S.sales.filter(s => s.date >= S.period.from && s.date <= S.period.to
+      && (!saleWords.length || saleItems(s).some(hitBook)));
+    const hitQty = saleWords.length ? penjualanFiltered.reduce((n, x) => n + saleItems(x).filter(hitBook).reduce((q, i) => q + (Number(i.qty) || 0), 0), 0) : 0;
+    // Saat mencari, buku yang cocok ditampilkan duluan di baris bundle (sisanya "+N lainnya")
+    const hitFirst = x => saleWords.length && x.bundleItems?.length
+      ? { ...x, bundleItems: [...x.bundleItems.filter(hitBook), ...x.bundleItems.filter(i => !hitBook(i))] } : x;
     const bsRows = S.bulkSalesRows;
     const bsValid = bsRows.filter(r => r._status !== 'error');
     const bsError = bsRows.filter(r => r._status === 'error');
@@ -618,7 +631,7 @@ export function render() {
 
     area.innerHTML = `
       <div class="page-hdr">
-        <div><div class="page-title">Riwayat Penjualan</div><div class="page-sub">${penjualanFiltered.length} transaksi periode ini · hapus = stok kembali</div></div>
+        <div><div class="page-title">Riwayat Penjualan</div><div class="page-sub">${penjualanFiltered.length} transaksi periode ini${saleWords.length ? ` · ${hitQty} pcs buku yang dicari` : ''} · hapus = stok kembali</div></div>
         <div class="page-actions">
           <button class="btn btn-ghost" onclick="toggleBulkSalesPanel()" style="${S.showBulkSalesPanel?'background:#dbeafe;color:#2563eb;border-color:#93c5fd':'background:#eff6ff;color:#2563eb;border-color:#bfdbfe'}">
             📤 Upload Bulk
@@ -763,12 +776,15 @@ export function render() {
         <input type="date" value="${S.period.from}" onchange="setPeriodFrom(this.value)">
         <span class="period-sep">—</span>
         <input type="date" value="${S.period.to}" onchange="setPeriodTo(this.value)">
+        <input class="inp" id="sale-search" type="text" placeholder="🔍 Cari judul buku / barcode…" autocomplete="off" style="flex:1;min-width:200px;width:auto"
+          value="${S.saleSearch.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}" oninput="setSaleSearch(this.value)">
+        ${S.saleSearch ? `<button class="btn btn-ghost btn-sm" onclick="setSaleSearch('')">✕ Kosongkan</button>` : ''}
       </div>
       ${penjualanFiltered.length === 0 ? `
         <div class="card" style="text-align:center;padding:48px 24px">
           <div style="font-size:36px;margin-bottom:12px">💳</div>
-          <div style="font-size:15px;font-weight:600;margin-bottom:6px">${S.sales.length === 0 ? 'Belum ada transaksi' : 'Tidak ada transaksi di periode ini'}</div>
-          <div style="font-size:13px;color:var(--text3);margin-bottom:20px">${S.sales.length === 0 ? 'Catat penjualan manual atau gunakan scanner' : 'Coba ubah rentang tanggal di atas'}</div>
+          <div style="font-size:15px;font-weight:600;margin-bottom:6px">${S.sales.length === 0 ? 'Belum ada transaksi' : saleWords.length ? 'Buku ini tidak ada di penjualan periode ini' : 'Tidak ada transaksi di periode ini'}</div>
+          <div style="font-size:13px;color:var(--text3);margin-bottom:20px">${S.sales.length === 0 ? 'Catat penjualan manual atau gunakan scanner' : saleWords.length ? 'Coba kata kunci lain atau ubah rentang tanggal di atas' : 'Coba ubah rentang tanggal di atas'}</div>
           ${S.sales.length === 0 ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
             <button class="btn btn-ghost" onclick="toggleBulkSalesPanel()" style="background:#eff6ff;color:#2563eb;border-color:#bfdbfe">📤 Upload Bulk</button>
             <button class="btn btn-ghost" onclick="openSaleManual()">+ Catat Manual</button>
@@ -790,7 +806,7 @@ export function render() {
                   return `
                     <tr class="bundle-row">
                       <td style="color:var(--text3);white-space:nowrap">${x.date}</td>
-                      <td><span class="badge bundle-badge" style="font-size:10px;margin-right:4px">📦</span><strong style="color:#7c3aed" title="${bundleFull(x)}">${bundleShort(x)}</strong>${returBadge}</td>
+                      <td><span class="badge bundle-badge" style="font-size:10px;margin-right:4px">📦</span><strong style="color:#7c3aed" title="${bundleFull(x)}">${bundleShort(hitFirst(x))}</strong>${returBadge}</td>
                       <td style="color:#7c3aed;font-size:12px">${x.qty} buku</td>
                       <td style="color:var(--text2);font-size:12px">${fmt(Math.round((x.cogs||0)/(x.qty||1)))}</td>
                       <td><strong style="color:#7c3aed">${fmt(x.finalPrice||x.finalSellPrice)}</strong></td>
